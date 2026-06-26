@@ -1,0 +1,28 @@
+# Local configuration holds credentials and per-deployment settings.
+# It is never committed. Copy config.example.json to config.json and edit.
+config.json
+
+# Audit database and other runtime state.
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+data/
+
+# Python build and cache artifacts.
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.mypy_cache/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Editor and OS noise.
+.vscode/
+.idea/
+*.swp
+.DS_Store
