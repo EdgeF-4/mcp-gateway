@@ -6,10 +6,12 @@ means the gateway core never has to know how a component is configured, only how
 to call it.
 """
 
+from .audit import AuditLog
 from .auth import build_authenticator
 from .gateway import Gateway
 from .policy import PolicyEngine
 from .ratelimit import RateLimiter
+from .redaction import Redactor
 
 
 def build_gateway(config):
@@ -25,6 +27,13 @@ def build_gateway(config):
     if config.rate_limits is not None:
         gateway.limiter = RateLimiter(config.rate_limits)
 
-    # The remaining control-plane component (audit and redaction) is attached
-    # here once its configuration section is introduced.
+    if config.audit is not None and config.audit.enabled:
+        redactor = Redactor(enabled=config.audit.redact)
+        gateway.redactor = redactor
+        gateway.audit = AuditLog(
+            config.audit.database_path,
+            redactor=redactor,
+            admin_roles=config.audit.admin_roles,
+        )
+
     return gateway

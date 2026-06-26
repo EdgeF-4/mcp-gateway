@@ -96,6 +96,14 @@ class RateLimitConfig:
 
 
 @dataclass(frozen=True)
+class AuditConfig:
+    enabled: bool = False
+    database_path: str = "data/audit.db"
+    redact: bool = True
+    admin_roles: tuple = ("admin",)
+
+
+@dataclass(frozen=True)
 class Config:
     server: ServerConfig
     routing: RoutingConfig
@@ -104,6 +112,7 @@ class Config:
     auth: AuthConfig = None
     policy: PolicyConfig = None
     rate_limits: RateLimitConfig = None
+    audit: AuditConfig = None
 
     @property
     def enabled_upstreams(self):
@@ -356,6 +365,21 @@ def _parse_rate_limits(d):
     )
 
 
+def _parse_audit(d):
+    if d is None:
+        return None
+    d = _as_dict(d, "audit")
+    roles = d.get("admin_roles", ["admin"])
+    if not isinstance(roles, list):
+        raise ConfigError("audit.admin_roles must be a list")
+    return AuditConfig(
+        enabled=bool(d.get("enabled", False)),
+        database_path=str(d.get("database_path", "data/audit.db")),
+        redact=bool(d.get("redact", True)),
+        admin_roles=tuple(str(r) for r in roles),
+    )
+
+
 def from_dict(raw):
     """Build a :class:`Config` from an already-parsed JSON document."""
     if not isinstance(raw, dict):
@@ -367,6 +391,7 @@ def from_dict(raw):
         auth=_parse_auth(raw.get("auth")),
         policy=_parse_policy(raw.get("policy")),
         rate_limits=_parse_rate_limits(raw.get("rate_limits")),
+        audit=_parse_audit(raw.get("audit")),
         raw=raw,
     )
 
