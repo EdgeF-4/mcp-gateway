@@ -1,0 +1,86 @@
+{
+  "server": {
+    "host": "127.0.0.1",
+    "port": 8080,
+    "request_timeout_seconds": 30
+  },
+
+  "routing": {
+    "namespace_separator": "__"
+  },
+
+  "upstreams": [
+    {
+      "name": "demo",
+      "transport": "stdio",
+      "command": "python3",
+      "args": ["-m", "mcp_gateway.stub_server"],
+      "env": {},
+      "cwd": null,
+      "enabled": true
+    }
+  ],
+
+  "auth": {
+    "enabled": true,
+    "api_keys": [
+      {
+        "client_id": "alice",
+        "key_sha256": "7aa14e014017ae377d8b0e1eb36541fb9d0327c95e518e89732702298f1f68b9",
+        "roles": ["user"]
+      },
+      {
+        "client_id": "ops",
+        "key_sha256": "52c15d1055cea0cf4146ba102118fcff59a98a764001ec963481052b27d64a10",
+        "roles": ["user", "admin"]
+      }
+    ],
+    "oauth2": {
+      "enabled": false,
+      "issuer": "https://issuer.example.com/",
+      "audience": "mcp-gateway",
+      "algorithm": "HS256",
+      "hs256_secret_env": "MCP_GATEWAY_JWT_SECRET",
+      "client_id_claim": "sub",
+      "roles_claim": "roles",
+      "leeway_seconds": 30
+    }
+  },
+
+  "policy": {
+    "default": "deny",
+    "rules": [
+      {
+        "client_id": "alice",
+        "allow": ["demo__echo", "demo__add"],
+        "deny": []
+      },
+      {
+        "client_id": "ops",
+        "allow": ["demo__*"],
+        "deny": ["demo__boom"]
+      }
+    ]
+  },
+
+  "rate_limits": {
+    "enabled": true,
+    "default": { "per_minute": 60, "burst": 10 },
+    "per_client": {
+      "alice": { "per_minute": 120, "burst": 20 }
+    },
+    "per_tool": {
+      "demo__add": { "per_minute": 30, "burst": 5 }
+    },
+    "quotas": {
+      "alice": { "per_day": 5000 }
+    }
+  },
+
+  "audit": {
+    "enabled": true,
+    "database_path": "data/audit.db",
+    "redact": true,
+    "admin_roles": ["admin"]
+  }
+}
