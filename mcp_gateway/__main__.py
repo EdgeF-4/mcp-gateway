@@ -1,0 +1,65 @@
+"""Command-line entry point: ``python3 -m mcp_gateway --config config.json``."""
+
+import argparse
+import signal
+import sys
+
+from .app import build_gateway
+from .config import load_config
+from .errors import ConfigError
+from .server import GatewayHTTPServer
+from .version import __version__
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        prog="mcp-gateway",
+        description="A control plane in front of Model Context Protocol servers.",
+    )
+    parser.add_argument(
+        "--config", "-c", default="config.json", help="path to the configuration file"
+    )
+    parser.add_argument(
+        "--check-config",
+        action="store_true",
+        help="validate the configuration and exit without serving",
+    )
+    parser.add_argument("--version", action="version", version=f"mcp-gateway {__version__}")
+    args = parser.parse_args(argv)
+
+    try:
+        config = load_config(args.config)
+    except ConfigError as exc:
+        print(f"configuration error: {exc}", file=sys.stderr)
+        return 2
+
+    if args.check_config:
+        print(f"configuration is valid: {len(config.enabled_upstreams)} upstream(s) enabled")
+        return 0
+
+    gateway = build_gateway(config)
+    gateway.start()
+
+    httpd = GatewayHTTPServer((config.server.host, config.server.port), gateway)
+    print(
+        f"mcp-gateway {__version__} listening on "
+        f"http://{config.server.host}:{config.server.port}/mcp",
+        file=sys.stderr,
+    )
+
+    def _shutdown(signum, frame):
+        httpd.shutdown()
+
+    signal.signal(signal.SIGINT, _shutdown)
+    signal.signal(signal.SIGTERM, _shutdown)
+
+    try:
+        httpd.serve_forever()
+    finally:
+        httpd.server_close()
+        gateway.stop()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

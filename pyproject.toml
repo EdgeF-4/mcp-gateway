@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mcp-gateway"
+version = "0.1.0"
+description = "A self-hostable control plane that sits in front of Model Context Protocol servers and adds authentication, policy, rate limiting, and audit logging."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { file = "LICENSE" }
+authors = [{ name = "EdgeF-4" }]
+keywords = ["mcp", "gateway", "proxy", "security", "control-plane"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: OS Independent",
+  "Intended Audience :: Developers",
+  "Topic :: Security",
+]
+# The runtime has zero third-party dependencies. Everything is built on the
+# Python standard library so the gateway is trivial to audit and to self-host.
+dependencies = []
+
+[project.scripts]
+mcp-gateway = "mcp_gateway.__main__:main"
+
+[project.urls]
+Homepage = "https://github.com/EdgeF-4/mcp-gateway"
+Source = "https://github.com/EdgeF-4/mcp-gateway"
+
+[tool.setuptools]
+packages = ["mcp_gateway"]
