@@ -22,6 +22,7 @@ class ServerConfig:
     host: str = "127.0.0.1"
     port: int = 8080
     request_timeout_seconds: float = 30.0
+    max_body_bytes: int = 1048576
 
 
 @dataclass(frozen=True)
@@ -150,10 +151,17 @@ def _parse_server(d):
         raise ConfigError("server.request_timeout_seconds must be a number")
     if timeout <= 0:
         raise ConfigError("server.request_timeout_seconds must be positive")
+    try:
+        max_body = int(d.get("max_body_bytes", 1048576))
+    except (TypeError, ValueError):
+        raise ConfigError("server.max_body_bytes must be an integer")
+    if max_body <= 0:
+        raise ConfigError("server.max_body_bytes must be positive")
     return ServerConfig(
         host=str(d.get("host", "127.0.0.1")),
         port=port,
         request_timeout_seconds=timeout,
+        max_body_bytes=max_body,
     )
 
 

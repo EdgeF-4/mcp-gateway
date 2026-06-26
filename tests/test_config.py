@@ -39,6 +39,15 @@ class ConfigTest(unittest.TestCase):
         with self.assertRaises(ConfigError):
             from_dict({"server": {"port": 70000}, "upstreams": []})
 
+    def test_rejects_non_positive_max_body_bytes(self):
+        with self.assertRaises(ConfigError):
+            from_dict({"server": {"max_body_bytes": 0}, "upstreams": []})
+
+    def test_max_body_bytes_default_and_override(self):
+        self.assertEqual(from_dict({"upstreams": []}).server.max_body_bytes, 1048576)
+        cfg = from_dict({"server": {"max_body_bytes": 2048}, "upstreams": []})
+        self.assertEqual(cfg.server.max_body_bytes, 2048)
+
     def test_rejects_unsupported_transport(self):
         with self.assertRaises(ConfigError):
             from_dict({"upstreams": [{"name": "x", "transport": "ssh", "command": "x"}]})

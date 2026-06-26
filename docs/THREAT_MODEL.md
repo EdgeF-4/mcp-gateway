@@ -29,6 +29,7 @@ concrete so an operator can decide whether the gateway fits their setting.
 | Forged or tampered bearer tokens | JWTs are verified locally: HS256 with a constant-time HMAC check, RS256 against the issuer's JWKS public key. The accepted algorithm is pinned, so the `alg=none` downgrade and the HS256/RS256 confusion attack are both rejected, and expiry, not-before, issuer, and audience are all checked. |
 | A client reaching a tool it should not | Policy is evaluated on every call with deny taking precedence, and the catalog a client sees is filtered to its allowed tools, so disallowed tools are neither listed nor callable. |
 | One client overwhelming a backend | Per-client and per-tool token buckets bound burst and sustained rates, and daily quotas bound total volume. |
+| A large request body exhausting memory | Requests over `server.max_body_bytes` are refused with `413` from their declared length, before authentication or any read, and the read is clamped so an under-declared length cannot stream past the cap. |
 | Secrets leaking into logs or errors | Arguments are redacted by field name and free text by pattern before anything is written to the audit store or returned in an error. Redaction errs toward over-masking. |
 | The audit trail being read by the wrong people | `GET /audit` requires a role listed in `audit.admin_roles`. |
 | Injection through audit queries | Queries are fully parameterized; filter values are never concatenated into SQL. |

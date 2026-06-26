@@ -146,6 +146,7 @@ in the config. Start from `config.example.json`.
 | `host` | `127.0.0.1` | Address to bind. Use `0.0.0.0` inside a container. |
 | `port` | `8080` | Port to listen on. |
 | `request_timeout_seconds` | `30` | How long to wait for an upstream response. |
+| `max_body_bytes` | `1048576` | Largest accepted request body. A larger request is refused with `413` before it is read. |
 
 ### `routing`
 

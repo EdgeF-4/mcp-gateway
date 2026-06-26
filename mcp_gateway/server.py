@@ -45,14 +45,19 @@ class GatewayRequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _read_body(self):
+    def _declared_length(self):
         try:
-            length = int(self.headers.get("Content-Length", 0))
+            return int(self.headers.get("Content-Length", 0))
         except (TypeError, ValueError):
-            length = 0
+            return 0
+
+    def _read_body(self, max_bytes):
+        length = self._declared_length()
         if length <= 0:
             return b""
-        return self.rfile.read(length)
+        # Clamp the read even when the declared length is within the limit, so a
+        # client that under-declares Content-Length cannot stream past the cap.
+        return self.rfile.read(min(length, max_bytes))
 
     # -- routing -----------------------------------------------------------
 
@@ -76,6 +81,18 @@ class GatewayRequestHandler(BaseHTTPRequestHandler):
     # -- MCP endpoint ------------------------------------------------------
 
     def _handle_mcp(self):
+        # Reject an oversized request from its declared length before doing any
+        # authentication work or reading the body into memory.
+        max_body = self.gateway.config.server.max_body_bytes
+        if self._declared_length() > max_body:
+            self._send_json(
+                413,
+                jsonrpc.error(
+                    None, jsonrpc.INVALID_REQUEST, "request body exceeds the configured limit"
+                ),
+            )
+            return
+
         identity, auth_error = self.gateway.authenticate(self.headers)
         if identity is None:
             self._send_json(
@@ -84,7 +101,7 @@ class GatewayRequestHandler(BaseHTTPRequestHandler):
             )
             return
 
-        raw = self._read_body()
+        raw = self._read_body(max_body)
         try:
             message = json.loads(raw.decode("utf-8")) if raw else None
         except (ValueError, UnicodeDecodeError):
