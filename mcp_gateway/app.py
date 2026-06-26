@@ -8,6 +8,8 @@ to call it.
 
 from .auth import build_authenticator
 from .gateway import Gateway
+from .policy import PolicyEngine
+from .ratelimit import RateLimiter
 
 
 def build_gateway(config):
@@ -17,6 +19,12 @@ def build_gateway(config):
     if config.auth is not None and config.auth.enabled:
         gateway.authenticator = build_authenticator(config.auth)
 
-    # Remaining control-plane components (policy, limiter, audit, redactor) are
-    # attached here as their configuration sections are introduced.
+    if config.policy is not None:
+        gateway.policy = PolicyEngine(config.policy, config.routing.namespace_separator)
+
+    if config.rate_limits is not None:
+        gateway.limiter = RateLimiter(config.rate_limits)
+
+    # The remaining control-plane component (audit and redaction) is attached
+    # here once its configuration section is introduced.
     return gateway

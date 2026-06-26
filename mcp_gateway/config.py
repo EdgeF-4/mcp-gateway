@@ -67,12 +67,43 @@ class AuthConfig:
 
 
 @dataclass(frozen=True)
+class PolicyRule:
+    client_id: str = None
+    roles: tuple = ()
+    allow: tuple = ()
+    deny: tuple = ()
+
+
+@dataclass(frozen=True)
+class PolicyConfig:
+    default: str = "deny"
+    rules: tuple = ()
+
+
+@dataclass(frozen=True)
+class RateLimitRule:
+    per_minute: int
+    burst: int
+
+
+@dataclass(frozen=True)
+class RateLimitConfig:
+    enabled: bool = True
+    default: RateLimitRule = None
+    per_client: dict = field(default_factory=dict)
+    per_tool: dict = field(default_factory=dict)
+    quotas: dict = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
 class Config:
     server: ServerConfig
     routing: RoutingConfig
     upstreams: tuple
     raw: dict = field(default_factory=dict)
     auth: AuthConfig = None
+    policy: PolicyConfig = None
+    rate_limits: RateLimitConfig = None
 
     @property
     def enabled_upstreams(self):
@@ -235,6 +266,96 @@ def _opt_str(value):
     return None if value is None else str(value)
 
 
+def _str_list(value, where):
+    if value is None:
+        return ()
+    if not isinstance(value, list):
+        raise ConfigError(f"{where}: expected a list")
+    return tuple(str(v) for v in value)
+
+
+def _parse_policy(d):
+    if d is None:
+        return None
+    d = _as_dict(d, "policy")
+    default = str(d.get("default", "deny")).lower()
+    if default not in ("allow", "deny"):
+        raise ConfigError("policy.default must be 'allow' or 'deny'")
+    raw_rules = d.get("rules", [])
+    if not isinstance(raw_rules, list):
+        raise ConfigError("policy.rules must be a list")
+    rules = []
+    for index, item in enumerate(raw_rules):
+        where = f"policy.rules[{index}]"
+        if not isinstance(item, dict):
+            raise ConfigError(f"{where}: expected an object")
+        rules.append(
+            PolicyRule(
+                client_id=_opt_str(item.get("client_id")),
+                roles=_str_list(item.get("roles"), f"{where}.roles"),
+                allow=_str_list(item.get("allow"), f"{where}.allow"),
+                deny=_str_list(item.get("deny"), f"{where}.deny"),
+            )
+        )
+    return PolicyConfig(default=default, rules=tuple(rules))
+
+
+def _parse_rate_rule(d, where):
+    d = _as_dict(d, where)
+    try:
+        per_minute = int(d["per_minute"])
+    except (KeyError, TypeError, ValueError):
+        raise ConfigError(f"{where}: per_minute must be an integer")
+    if per_minute <= 0:
+        raise ConfigError(f"{where}: per_minute must be positive")
+    burst = d.get("burst", per_minute)
+    try:
+        burst = int(burst)
+    except (TypeError, ValueError):
+        raise ConfigError(f"{where}: burst must be an integer")
+    if burst < 1:
+        raise ConfigError(f"{where}: burst must be at least 1")
+    return RateLimitRule(per_minute=per_minute, burst=burst)
+
+
+def _parse_rate_limits(d):
+    if d is None:
+        return None
+    d = _as_dict(d, "rate_limits")
+    default_raw = d.get("default", {"per_minute": 60, "burst": 10})
+    default = _parse_rate_rule(default_raw, "rate_limits.default")
+
+    per_client = {}
+    for client_id, rule in _as_dict(d.get("per_client"), "rate_limits.per_client").items():
+        per_client[str(client_id)] = _parse_rate_rule(
+            rule, f"rate_limits.per_client.{client_id}"
+        )
+
+    per_tool = {}
+    for tool, rule in _as_dict(d.get("per_tool"), "rate_limits.per_tool").items():
+        per_tool[str(tool)] = _parse_rate_rule(rule, f"rate_limits.per_tool.{tool}")
+
+    quotas = {}
+    for client_id, quota in _as_dict(d.get("quotas"), "rate_limits.quotas").items():
+        quota = _as_dict(quota, f"rate_limits.quotas.{client_id}")
+        if "per_day" in quota:
+            try:
+                per_day = int(quota["per_day"])
+            except (TypeError, ValueError):
+                raise ConfigError(f"rate_limits.quotas.{client_id}.per_day must be an integer")
+            if per_day < 0:
+                raise ConfigError(f"rate_limits.quotas.{client_id}.per_day must not be negative")
+            quotas[str(client_id)] = {"per_day": per_day}
+
+    return RateLimitConfig(
+        enabled=bool(d.get("enabled", True)),
+        default=default,
+        per_client=per_client,
+        per_tool=per_tool,
+        quotas=quotas,
+    )
+
+
 def from_dict(raw):
     """Build a :class:`Config` from an already-parsed JSON document."""
     if not isinstance(raw, dict):
@@ -244,6 +365,8 @@ def from_dict(raw):
         routing=_parse_routing(raw.get("routing")),
         upstreams=_parse_upstreams(raw.get("upstreams")),
         auth=_parse_auth(raw.get("auth")),
+        policy=_parse_policy(raw.get("policy")),
+        rate_limits=_parse_rate_limits(raw.get("rate_limits")),
         raw=raw,
     )
 
