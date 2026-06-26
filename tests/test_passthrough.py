@@ -63,6 +63,24 @@ class PassthroughTest(unittest.TestCase):
             self.assertEqual(status, 204)
             self.assertIsNone(body)
 
+    def test_oversized_body_is_rejected(self):
+        config = base_config()
+        config["server"] = dict(config["server"], max_body_bytes=256)
+        with GatewayHarness(config) as harness:
+            status, body = harness.post_mcp(
+                call_tool_payload("demo__echo", {"text": "x" * 1000})
+            )
+            self.assertEqual(status, 413)
+            self.assertEqual(body["error"]["message"], "request body exceeds the configured limit")
+
+    def test_body_within_limit_is_accepted(self):
+        config = base_config()
+        config["server"] = dict(config["server"], max_body_bytes=4096)
+        with GatewayHarness(config) as harness:
+            status, body = harness.post_mcp(call_tool_payload("demo__echo", {"text": "ok"}))
+            self.assertEqual(status, 200)
+            self.assertEqual(body["result"]["content"][0]["text"], "ok")
+
     def test_two_upstreams_unified_catalog(self):
         config = base_config()
         second = dict(config["upstreams"][0])

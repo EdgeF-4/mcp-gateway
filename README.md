@@ -53,10 +53,39 @@ only sees, and can only call, the tools its identity is permitted to use.
 - Defense in depth for secrets. Secret-looking values are redacted before they
   reach the log or a client-facing error.
 
+## How it compares to the alternatives
+
+There are two other ways to put controls in front of MCP, and both fall short
+for the same reason: the controls and the protocol live in different places.
+
+| Capability | Controls in each server | Generic API gateway | MCP Gateway |
+| --- | --- | --- | --- |
+| Understands MCP (`tools/list`, `tools/call`) | Yes, per server | No, sees opaque HTTP | Yes |
+| One unified, namespaced tool catalog | No | No | Yes |
+| Allow and deny by individual tool | Reimplemented per server | Route and method only | Yes |
+| One identity shared by policy, limits, and audit | No, per server | Partial | Yes |
+| Tool arguments redacted in logs and errors | Do it yourself | No | Yes |
+| Audit trail of tool calls, including denied ones | Do it yourself | Access logs, not tool-aware | Yes |
+| Rate limits per client and per tool | Do it yourself | Per route, not per tool | Yes |
+| Operational cost | Every server reimplements it | Another service to run and tune | One process, zero dependencies |
+
+A generic API gateway like nginx, Kong, or Envoy can terminate TLS and rate-limit
+a path, but every MCP call is the same `POST /mcp`. It cannot tell
+`tools/call name=delete_repository` from `tools/call name=read_file`, so it
+cannot authorize, limit, or audit at the level that actually matters for tools.
+
+Building the controls into each server makes every server reimplement
+authentication, per-tool policy, rate limiting, audit, and redaction, and trust
+each one to get all of it right. MCP Gateway does it once, in front, in a process
+that speaks the protocol, so a new upstream inherits the whole control plane
+without writing any of it.
+
 ## Features
 
 - API key authentication (keys stored only as SHA-256 digests) and OAuth2 bearer
-  tokens (HS256 JWTs verified locally, with expiry, issuer, and audience checks).
+  tokens. JWTs are verified locally as HS256 (shared secret) or RS256 (public key
+  from a JWKS file or issuer endpoint, selected by `kid`), with the algorithm
+  pinned and expiry, not-before, issuer, and audience all checked.
 - Per-client and per-role policy with allow and deny glob patterns over tool
   names. Deny takes precedence, and the catalog a client sees matches its policy.
 - Token-bucket rate limiting per client and per tool, plus rolling daily quotas.
@@ -144,6 +173,7 @@ in the config. Start from `config.example.json`.
 | `host` | `127.0.0.1` | Address to bind. Use `0.0.0.0` inside a container. |
 | `port` | `8080` | Port to listen on. |
 | `request_timeout_seconds` | `30` | How long to wait for an upstream response. |
+| `max_body_bytes` | `1048576` | Largest accepted request body. A larger request is refused with `413` before it is read. |
 
 ### `routing`
 
@@ -181,11 +211,18 @@ to over stdio.
 | `enabled` | `false` | Accept OAuth2 bearer tokens. |
 | `issuer` | `null` | If set, the token `iss` claim must match. |
 | `audience` | `null` | If set, the token `aud` claim must match. |
-| `algorithm` | `HS256` | Only HS256 is supported. |
-| `hs256_secret_env` | required when enabled | Name of the environment variable holding the signing secret. |
+| `algorithm` | `HS256` | Signing algorithm to accept: `HS256` or `RS256`. The token header `alg` must match it. |
+| `hs256_secret_env` | required for HS256 | Name of the environment variable holding the shared signing secret. |
+| `jwks_path` | `null` | For RS256: path to a local JWKS file with the issuer's public keys. |
+| `jwks_url` | `null` | For RS256: an `http(s)` JWKS endpoint to fetch public keys from. |
+| `jwks_cache_seconds` | `300` | How long fetched JWKS keys are cached. An unknown `kid` forces an early refresh so rotated keys are picked up. |
 | `client_id_claim` | `sub` | Claim used as the client identity. |
 | `roles_claim` | `roles` | Claim used for roles. |
 | `leeway_seconds` | `30` | Clock skew allowance for expiry checks. |
+
+For RS256, set `algorithm` to `RS256` and point either `jwks_path` or `jwks_url`
+at the issuer's key set. The gateway selects the verification key by the token's
+`kid`, verifies the RSA signature locally, and never needs a shared secret.
 
 Clients present either header form:
 
@@ -291,8 +328,9 @@ This is a focused implementation, and it is honest about its edges:
 
 - Upstreams are spoken to over stdio. An HTTP upstream transport is a natural
   next step; the `upstream` module is structured to accept one.
-- OAuth2 verification supports HS256 (shared secret). RS256 with a JWKS endpoint
-  is the obvious follow-on for setups with an external identity provider.
+- OAuth2 verification covers HS256 and RS256, which together fit shared-secret
+  and JWKS-based identity providers. Elliptic-curve algorithms (ES256, EdDSA)
+  are not implemented; an RS256 issuer is the supported asymmetric path.
 - Rate-limit and quota state is in memory, which is correct for a single
   instance. Running several instances behind a load balancer would want a shared
   store.
