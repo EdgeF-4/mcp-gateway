@@ -53,6 +53,33 @@ only sees, and can only call, the tools its identity is permitted to use.
 - Defense in depth for secrets. Secret-looking values are redacted before they
   reach the log or a client-facing error.
 
+## How it compares to the alternatives
+
+There are two other ways to put controls in front of MCP, and both fall short
+for the same reason: the controls and the protocol live in different places.
+
+| Capability | Controls in each server | Generic API gateway | MCP Gateway |
+| --- | --- | --- | --- |
+| Understands MCP (`tools/list`, `tools/call`) | Yes, per server | No, sees opaque HTTP | Yes |
+| One unified, namespaced tool catalog | No | No | Yes |
+| Allow and deny by individual tool | Reimplemented per server | Route and method only | Yes |
+| One identity shared by policy, limits, and audit | No, per server | Partial | Yes |
+| Tool arguments redacted in logs and errors | Do it yourself | No | Yes |
+| Audit trail of tool calls, including denied ones | Do it yourself | Access logs, not tool-aware | Yes |
+| Rate limits per client and per tool | Do it yourself | Per route, not per tool | Yes |
+| Operational cost | Every server reimplements it | Another service to run and tune | One process, zero dependencies |
+
+A generic API gateway like nginx, Kong, or Envoy can terminate TLS and rate-limit
+a path, but every MCP call is the same `POST /mcp`. It cannot tell
+`tools/call name=delete_repository` from `tools/call name=read_file`, so it
+cannot authorize, limit, or audit at the level that actually matters for tools.
+
+Building the controls into each server makes every server reimplement
+authentication, per-tool policy, rate limiting, audit, and redaction, and trust
+each one to get all of it right. MCP Gateway does it once, in front, in a process
+that speaks the protocol, so a new upstream inherits the whole control plane
+without writing any of it.
+
 ## Features
 
 - API key authentication (keys stored only as SHA-256 digests) and OAuth2 bearer
