@@ -41,11 +41,38 @@ class UpstreamConfig:
 
 
 @dataclass(frozen=True)
+class ApiKeyRecord:
+    client_id: str
+    key_sha256: str
+    roles: tuple = ()
+
+
+@dataclass(frozen=True)
+class OAuth2Config:
+    enabled: bool = False
+    issuer: str = None
+    audience: str = None
+    algorithm: str = "HS256"
+    hs256_secret_env: str = None
+    client_id_claim: str = "sub"
+    roles_claim: str = "roles"
+    leeway_seconds: int = 30
+
+
+@dataclass(frozen=True)
+class AuthConfig:
+    enabled: bool = False
+    api_keys: tuple = ()
+    oauth2: OAuth2Config = None
+
+
+@dataclass(frozen=True)
 class Config:
     server: ServerConfig
     routing: RoutingConfig
     upstreams: tuple
     raw: dict = field(default_factory=dict)
+    auth: AuthConfig = None
 
     @property
     def enabled_upstreams(self):
@@ -137,6 +164,77 @@ def _parse_upstreams(items):
     return tuple(parsed)
 
 
+def _parse_oauth2(d):
+    d = _as_dict(d, "auth.oauth2")
+    if not d:
+        return None
+    try:
+        leeway = int(d.get("leeway_seconds", 30))
+    except (TypeError, ValueError):
+        raise ConfigError("auth.oauth2.leeway_seconds must be an integer")
+    algorithm = str(d.get("algorithm", "HS256")).upper()
+    if algorithm != "HS256":
+        raise ConfigError(
+            f"auth.oauth2.algorithm '{algorithm}' is not supported (only HS256)"
+        )
+    enabled = bool(d.get("enabled", False))
+    secret_env = d.get("hs256_secret_env")
+    if enabled and not secret_env:
+        raise ConfigError("auth.oauth2 is enabled but hs256_secret_env is not set")
+    return OAuth2Config(
+        enabled=enabled,
+        issuer=_opt_str(d.get("issuer")),
+        audience=_opt_str(d.get("audience")),
+        algorithm=algorithm,
+        hs256_secret_env=_opt_str(secret_env),
+        client_id_claim=str(d.get("client_id_claim", "sub")),
+        roles_claim=str(d.get("roles_claim", "roles")),
+        leeway_seconds=leeway,
+    )
+
+
+def _parse_api_keys(items):
+    if items is None:
+        items = []
+    if not isinstance(items, list):
+        raise ConfigError("auth.api_keys must be a list")
+    records = []
+    for index, item in enumerate(items):
+        where = f"auth.api_keys[{index}]"
+        if not isinstance(item, dict):
+            raise ConfigError(f"{where}: expected an object")
+        client_id = str(_require(item, "client_id", where))
+        key_sha256 = str(_require(item, "key_sha256", where)).lower()
+        if len(key_sha256) != 64 or any(c not in "0123456789abcdef" for c in key_sha256):
+            raise ConfigError(f"{where}: key_sha256 must be a 64 character hex digest")
+        roles = item.get("roles", [])
+        if not isinstance(roles, list):
+            raise ConfigError(f"{where}: roles must be a list")
+        records.append(
+            ApiKeyRecord(
+                client_id=client_id,
+                key_sha256=key_sha256,
+                roles=tuple(str(r) for r in roles),
+            )
+        )
+    return tuple(records)
+
+
+def _parse_auth(d):
+    if d is None:
+        return None
+    d = _as_dict(d, "auth")
+    return AuthConfig(
+        enabled=bool(d.get("enabled", False)),
+        api_keys=_parse_api_keys(d.get("api_keys")),
+        oauth2=_parse_oauth2(d.get("oauth2")),
+    )
+
+
+def _opt_str(value):
+    return None if value is None else str(value)
+
+
 def from_dict(raw):
     """Build a :class:`Config` from an already-parsed JSON document."""
     if not isinstance(raw, dict):
@@ -145,6 +243,7 @@ def from_dict(raw):
         server=_parse_server(raw.get("server")),
         routing=_parse_routing(raw.get("routing")),
         upstreams=_parse_upstreams(raw.get("upstreams")),
+        auth=_parse_auth(raw.get("auth")),
         raw=raw,
     )
 

@@ -26,12 +26,12 @@
     "api_keys": [
       {
         "client_id": "alice",
-        "key_sha256": "REPLACE_WITH_SHA256_OF_THE_RAW_KEY",
+        "key_sha256": "7aa14e014017ae377d8b0e1eb36541fb9d0327c95e518e89732702298f1f68b9",
         "roles": ["user"]
       },
       {
         "client_id": "ops",
-        "key_sha256": "REPLACE_WITH_SHA256_OF_THE_RAW_KEY",
+        "key_sha256": "52c15d1055cea0cf4146ba102118fcff59a98a764001ec963481052b27d64a10",
         "roles": ["user", "admin"]
       }
     ],
