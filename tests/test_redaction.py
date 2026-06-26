@@ -25,8 +25,8 @@ class RedactByKeyTest(unittest.TestCase):
             self.assertEqual(out[key], PLACEHOLDER, key)
 
     def test_non_secret_keys_preserved(self):
-        out = redact({"name": "alice", "count": 3, "enabled": True, "city": "Tbilisi"})
-        self.assertEqual(out, {"name": "alice", "count": 3, "enabled": True, "city": "Tbilisi"})
+        out = redact({"name": "alice", "count": 3, "enabled": True, "city": "Paris"})
+        self.assertEqual(out, {"name": "alice", "count": 3, "enabled": True, "city": "Paris"})
 
     def test_nested_structures(self):
         out = redact({"user": {"name": "bob", "token": "secret"}, "items": [{"secret": "x"}]})
