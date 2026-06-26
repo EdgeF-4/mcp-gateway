@@ -54,6 +54,9 @@ class OAuth2Config:
     audience: str = None
     algorithm: str = "HS256"
     hs256_secret_env: str = None
+    jwks_path: str = None
+    jwks_url: str = None
+    jwks_cache_seconds: int = 300
     client_id_claim: str = "sub"
     roles_claim: str = "roles"
     leeway_seconds: int = 30
@@ -213,20 +216,39 @@ def _parse_oauth2(d):
     except (TypeError, ValueError):
         raise ConfigError("auth.oauth2.leeway_seconds must be an integer")
     algorithm = str(d.get("algorithm", "HS256")).upper()
-    if algorithm != "HS256":
+    if algorithm not in ("HS256", "RS256"):
         raise ConfigError(
-            f"auth.oauth2.algorithm '{algorithm}' is not supported (only HS256)"
+            f"auth.oauth2.algorithm '{algorithm}' is not supported (HS256 or RS256)"
         )
     enabled = bool(d.get("enabled", False))
     secret_env = d.get("hs256_secret_env")
-    if enabled and not secret_env:
-        raise ConfigError("auth.oauth2 is enabled but hs256_secret_env is not set")
+    jwks_path = _opt_str(d.get("jwks_path"))
+    jwks_url = _opt_str(d.get("jwks_url"))
+    if enabled and algorithm == "HS256" and not secret_env:
+        raise ConfigError("auth.oauth2 uses HS256 but hs256_secret_env is not set")
+    if enabled and algorithm == "RS256" and not (jwks_path or jwks_url):
+        raise ConfigError(
+            "auth.oauth2 uses RS256 but neither jwks_path nor jwks_url is set"
+        )
+    if jwks_url is not None:
+        scheme = jwks_url.split("://", 1)[0].lower() if "://" in jwks_url else ""
+        if scheme not in ("http", "https"):
+            raise ConfigError("auth.oauth2.jwks_url must be an http(s) URL")
+    try:
+        cache_seconds = int(d.get("jwks_cache_seconds", 300))
+    except (TypeError, ValueError):
+        raise ConfigError("auth.oauth2.jwks_cache_seconds must be an integer")
+    if cache_seconds < 0:
+        raise ConfigError("auth.oauth2.jwks_cache_seconds must not be negative")
     return OAuth2Config(
         enabled=enabled,
         issuer=_opt_str(d.get("issuer")),
         audience=_opt_str(d.get("audience")),
         algorithm=algorithm,
         hs256_secret_env=_opt_str(secret_env),
+        jwks_path=jwks_path,
+        jwks_url=jwks_url,
+        jwks_cache_seconds=cache_seconds,
         client_id_claim=str(d.get("client_id_claim", "sub")),
         roles_claim=str(d.get("roles_claim", "roles")),
         leeway_seconds=leeway,

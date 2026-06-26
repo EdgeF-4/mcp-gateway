@@ -56,7 +56,9 @@ only sees, and can only call, the tools its identity is permitted to use.
 ## Features
 
 - API key authentication (keys stored only as SHA-256 digests) and OAuth2 bearer
-  tokens (HS256 JWTs verified locally, with expiry, issuer, and audience checks).
+  tokens. JWTs are verified locally as HS256 (shared secret) or RS256 (public key
+  from a JWKS file or issuer endpoint, selected by `kid`), with the algorithm
+  pinned and expiry, not-before, issuer, and audience all checked.
 - Per-client and per-role policy with allow and deny glob patterns over tool
   names. Deny takes precedence, and the catalog a client sees matches its policy.
 - Token-bucket rate limiting per client and per tool, plus rolling daily quotas.
@@ -181,11 +183,18 @@ to over stdio.
 | `enabled` | `false` | Accept OAuth2 bearer tokens. |
 | `issuer` | `null` | If set, the token `iss` claim must match. |
 | `audience` | `null` | If set, the token `aud` claim must match. |
-| `algorithm` | `HS256` | Only HS256 is supported. |
-| `hs256_secret_env` | required when enabled | Name of the environment variable holding the signing secret. |
+| `algorithm` | `HS256` | Signing algorithm to accept: `HS256` or `RS256`. The token header `alg` must match it. |
+| `hs256_secret_env` | required for HS256 | Name of the environment variable holding the shared signing secret. |
+| `jwks_path` | `null` | For RS256: path to a local JWKS file with the issuer's public keys. |
+| `jwks_url` | `null` | For RS256: an `http(s)` JWKS endpoint to fetch public keys from. |
+| `jwks_cache_seconds` | `300` | How long fetched JWKS keys are cached. An unknown `kid` forces an early refresh so rotated keys are picked up. |
 | `client_id_claim` | `sub` | Claim used as the client identity. |
 | `roles_claim` | `roles` | Claim used for roles. |
 | `leeway_seconds` | `30` | Clock skew allowance for expiry checks. |
+
+For RS256, set `algorithm` to `RS256` and point either `jwks_path` or `jwks_url`
+at the issuer's key set. The gateway selects the verification key by the token's
+`kid`, verifies the RSA signature locally, and never needs a shared secret.
 
 Clients present either header form:
 
@@ -291,8 +300,9 @@ This is a focused implementation, and it is honest about its edges:
 
 - Upstreams are spoken to over stdio. An HTTP upstream transport is a natural
   next step; the `upstream` module is structured to accept one.
-- OAuth2 verification supports HS256 (shared secret). RS256 with a JWKS endpoint
-  is the obvious follow-on for setups with an external identity provider.
+- OAuth2 verification covers HS256 and RS256, which together fit shared-secret
+  and JWKS-based identity providers. Elliptic-curve algorithms (ES256, EdDSA)
+  are not implemented; an RS256 issuer is the supported asymmetric path.
 - Rate-limit and quota state is in memory, which is correct for a single
   instance. Running several instances behind a load balancer would want a shared
   store.

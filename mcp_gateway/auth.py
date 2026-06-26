@@ -7,10 +7,13 @@ API key form):
 * API keys. The configuration stores only the SHA-256 digest of each key, so a
   leaked configuration file never exposes a usable credential. The raw key is
   hashed on every request and matched against the configured digests.
-* OAuth2 bearer tokens. Presented as a signed JWT and verified locally with a
-  shared HS256 secret. Standard claims (expiry, not-before, issuer, audience)
-  are checked, and the client identity and roles are read from configurable
-  claims.
+* OAuth2 bearer tokens. Presented as a signed JWT and verified locally. Two
+  signing schemes are supported: HS256 with a shared secret, and RS256 with a
+  public key resolved from a JWKS document (a file or an issuer endpoint),
+  selected by the token's ``kid``. The expected algorithm is pinned, so a token
+  cannot downgrade or cross over to the other scheme. Standard claims (expiry,
+  not-before, issuer, audience) are checked, and the client identity and roles
+  are read from configurable claims.
 
 Every successful authentication produces a :class:`ClientIdentity` that the rest
 of the pipeline uses for policy, rate limiting, and audit attribution.
@@ -21,7 +24,9 @@ import hashlib
 import hmac
 import json
 import os
+import threading
 import time
+import urllib.request
 
 from .errors import ConfigError
 from .identity import ClientIdentity
@@ -84,7 +89,7 @@ class Authenticator:
         return None, "invalid credentials"
 
 
-# -- OAuth2 bearer (JWT, HS256) -------------------------------------------
+# -- OAuth2 bearer (JWT) --------------------------------------------------
 
 
 def _b64url_decode(segment):
@@ -111,10 +116,120 @@ def encode_jwt_hs256(payload, secret, headers=None):
     return ".".join(segments)
 
 
+# RSASSA-PKCS1-v1_5 verification, done with integer math so the gateway keeps
+# its zero-dependency footprint. The DER prefix below is the fixed DigestInfo
+# header for SHA-256 from RFC 8017, section 9.2.
+_SHA256_DIGEST_INFO_PREFIX = bytes.fromhex("3031300d060960864801650304020105000420")
+
+
+def rsa_pkcs1_v15_sha256_verify(n, e, signature, message):
+    """Verify an RSASSA-PKCS1-v1_5 SHA-256 signature given the public ``(n, e)``."""
+    k = (n.bit_length() + 7) // 8
+    if len(signature) != k:
+        return False
+    s = int.from_bytes(signature, "big")
+    if s >= n:
+        return False
+    recovered = pow(s, e, n).to_bytes(k, "big")
+    suffix = _SHA256_DIGEST_INFO_PREFIX + hashlib.sha256(message).digest()
+    padding_len = k - 3 - len(suffix)
+    if padding_len < 8:
+        return False
+    expected = b"\x00\x01" + b"\xff" * padding_len + b"\x00" + suffix
+    return hmac.compare_digest(recovered, expected)
+
+
+def _jwk_to_rsa_public(jwk):
+    """Extract an RSA public ``(n, e)`` pair from a JWK."""
+    n = int.from_bytes(_b64url_decode(jwk["n"]), "big")
+    e = int.from_bytes(_b64url_decode(jwk["e"]), "big")
+    return n, e
+
+
+class JwksKeyStore:
+    """Resolve RSA public keys from a JWKS document, cached and keyed by ``kid``.
+
+    The document is fetched through an injectable loader (a local file or an
+    issuer endpoint), cached for a configurable interval, and re-fetched when a
+    presented ``kid`` is unknown, which is how a rotated signing key is picked up
+    without a restart. A failed fetch never discards keys that already verified.
+    """
+
+    _MIN_REFRESH_SECONDS = 10
+
+    def __init__(self, loader, cache_seconds=300, clock=time.time):
+        self._loader = loader
+        self._cache_seconds = cache_seconds
+        self._clock = clock
+        self._keys = {}
+        self._fetched_at = 0.0
+        self._lock = threading.Lock()
+
+    def get(self, kid):
+        with self._lock:
+            now = self._clock()
+            if not self._keys or now - self._fetched_at >= self._cache_seconds:
+                self._refresh()
+            key = self._select(kid)
+            if key is None and now - self._fetched_at >= self._MIN_REFRESH_SECONDS:
+                # The kid may belong to a key rotated in since the last fetch.
+                self._refresh()
+                key = self._select(kid)
+            return key
+
+    def _select(self, kid):
+        if kid is not None:
+            return self._keys.get(kid)
+        # A token without a kid is only resolvable when the set is unambiguous.
+        if len(self._keys) == 1:
+            return next(iter(self._keys.values()))
+        return None
+
+    def _refresh(self):
+        try:
+            document = self._loader()
+        except Exception:
+            # Record the attempt so a persistent failure does not busy-loop.
+            self._fetched_at = self._clock()
+            return
+        keys = {}
+        for jwk in (document or {}).get("keys", []):
+            if jwk.get("kty") != "RSA":
+                continue
+            try:
+                keys[jwk.get("kid")] = _jwk_to_rsa_public(jwk)
+            except (KeyError, ValueError, TypeError):
+                continue
+        if keys:
+            self._keys = keys
+        self._fetched_at = self._clock()
+
+
+def _file_jwks_loader(path):
+    def load():
+        with open(path, "r", encoding="utf-8") as fh:
+            return json.load(fh)
+
+    return load
+
+
+def _url_jwks_loader(url, timeout=10):
+    def load():
+        with urllib.request.urlopen(url, timeout=timeout) as response:  # noqa: S310
+            return json.loads(response.read().decode("utf-8"))
+
+    return load
+
+
 class OAuth2Verifier:
-    def __init__(self, secret, issuer=None, audience=None, client_id_claim="sub",
+    """Verify a bearer JWT under a single pinned algorithm (HS256 or RS256)."""
+
+    def __init__(self, algorithm="HS256", secret=None, key_store=None,
+                 issuer=None, audience=None, client_id_claim="sub",
                  roles_claim="roles", leeway_seconds=30, clock=time.time):
+        self._algorithm = algorithm
         self._secret = secret
+        self._key_store = key_store
         self._issuer = issuer
         self._audience = audience
         self._client_id_claim = client_id_claim
@@ -134,14 +249,14 @@ class OAuth2Verifier:
         except (ValueError, json.JSONDecodeError):
             return None, "malformed token"
 
-        if header.get("alg") != "HS256":
+        # Pin the algorithm. This rejects the alg=none downgrade and the
+        # confusion attack where an RS256 verifier is handed an HS256 token
+        # signed with the public key treated as a shared secret.
+        if header.get("alg") != self._algorithm:
             return None, "unsupported token algorithm"
 
         signing_input = (header_segment + "." + payload_segment).encode("ascii")
-        expected = hmac.new(
-            self._secret.encode("utf-8"), signing_input, hashlib.sha256
-        ).digest()
-        if not hmac.compare_digest(expected, signature):
+        if not self._signature_ok(header, signing_input, signature):
             return None, "bad token signature"
 
         now = self._clock()
@@ -171,6 +286,19 @@ class OAuth2Verifier:
 
         return ClientIdentity(str(client_id), tuple(str(r) for r in roles), "oauth2"), None
 
+    def _signature_ok(self, header, signing_input, signature):
+        if self._algorithm == "HS256":
+            expected = hmac.new(
+                self._secret.encode("utf-8"), signing_input, hashlib.sha256
+            ).digest()
+            return hmac.compare_digest(expected, signature)
+        # RS256: resolve the public key by kid from the JWKS store.
+        key = self._key_store.get(header.get("kid"))
+        if key is None:
+            return False
+        modulus, exponent = key
+        return rsa_pkcs1_v15_sha256_verify(modulus, exponent, signature, signing_input)
+
 
 def _audience_matches(claim, expected):
     if claim is None:
@@ -180,27 +308,43 @@ def _audience_matches(claim, expected):
     return claim == expected
 
 
+def build_jwks_key_store(cfg, clock=time.time):
+    """Build a :class:`JwksKeyStore` from a local file or an issuer endpoint."""
+    if cfg.jwks_path:
+        loader = _file_jwks_loader(cfg.jwks_path)
+    else:
+        loader = _url_jwks_loader(cfg.jwks_url)
+    return JwksKeyStore(loader, cache_seconds=cfg.jwks_cache_seconds, clock=clock)
+
+
 def build_authenticator(auth_config):
     """Build an :class:`Authenticator` from a parsed ``AuthConfig``.
 
-    The OAuth2 secret is read from the environment variable named in the config
-    so the secret itself never lives in the configuration file.
+    For HS256 the signing secret is read from the environment variable named in
+    the config, so the secret itself never lives in the configuration file. For
+    RS256 the public keys come from a JWKS file or endpoint and no secret is
+    needed at all.
     """
     oauth2 = None
     cfg = auth_config.oauth2
     if cfg is not None and cfg.enabled:
-        secret = os.environ.get(cfg.hs256_secret_env)
-        if not secret:
-            raise ConfigError(
-                f"oauth2 is enabled but environment variable "
-                f"'{cfg.hs256_secret_env}' is empty"
-            )
-        oauth2 = OAuth2Verifier(
-            secret=secret,
+        common = dict(
             issuer=cfg.issuer,
             audience=cfg.audience,
             client_id_claim=cfg.client_id_claim,
             roles_claim=cfg.roles_claim,
             leeway_seconds=cfg.leeway_seconds,
         )
+        if cfg.algorithm == "RS256":
+            oauth2 = OAuth2Verifier(
+                algorithm="RS256", key_store=build_jwks_key_store(cfg), **common
+            )
+        else:
+            secret = os.environ.get(cfg.hs256_secret_env)
+            if not secret:
+                raise ConfigError(
+                    f"oauth2 is enabled but environment variable "
+                    f"'{cfg.hs256_secret_env}' is empty"
+                )
+            oauth2 = OAuth2Verifier(algorithm="HS256", secret=secret, **common)
     return Authenticator(api_keys=auth_config.api_keys, oauth2=oauth2)

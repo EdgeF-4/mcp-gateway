@@ -41,6 +41,9 @@
       "audience": "mcp-gateway",
       "algorithm": "HS256",
       "hs256_secret_env": "MCP_GATEWAY_JWT_SECRET",
+      "jwks_path": null,
+      "jwks_url": null,
+      "jwks_cache_seconds": 300,
       "client_id_claim": "sub",
       "roles_claim": "roles",
       "leeway_seconds": 30

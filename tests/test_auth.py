@@ -1,12 +1,18 @@
+import base64
+import json
 import os
+import tempfile
 import unittest
 
 from tests.helpers import GatewayHarness, base_config
+from tests.rsa_fixture import jwks_document, sign_jwt_rs256
 
 from mcp_gateway.auth import (
     Authenticator,
+    JwksKeyStore,
     OAuth2Verifier,
     encode_jwt_hs256,
+    rsa_pkcs1_v15_sha256_verify,
     sha256_hex,
 )
 from mcp_gateway.config import ApiKeyRecord
@@ -140,6 +146,133 @@ class OAuth2VerifierTest(unittest.TestCase):
         self.assertEqual(identity.roles, ("admin",))
 
 
+class OAuth2Rs256Test(unittest.TestCase):
+    def setUp(self):
+        store = JwksKeyStore(lambda: jwks_document("test-key-1"), clock=_clock)
+        self.verifier = OAuth2Verifier(
+            algorithm="RS256",
+            key_store=store,
+            issuer="https://issuer.example.com/",
+            audience="mcp-gateway",
+            leeway_seconds=0,
+            clock=_clock,
+        )
+
+    def _token(self, kid="test-key-1", **claims):
+        payload = {
+            "sub": "carol",
+            "iss": "https://issuer.example.com/",
+            "aud": "mcp-gateway",
+            "exp": FIXED_NOW + 100,
+            "roles": ["user"],
+        }
+        payload.update(claims)
+        return sign_jwt_rs256(payload, kid=kid)
+
+    def test_valid_token(self):
+        identity, err = self.verifier.verify(self._token())
+        self.assertIsNone(err)
+        self.assertEqual(identity.client_id, "carol")
+        self.assertEqual(identity.roles, ("user",))
+        self.assertEqual(identity.auth_method, "oauth2")
+
+    def test_expired_token(self):
+        identity, err = self.verifier.verify(self._token(exp=FIXED_NOW - 1))
+        self.assertIsNone(identity)
+        self.assertEqual(err, "token expired")
+
+    def test_unknown_kid_rejected(self):
+        identity, err = self.verifier.verify(self._token(kid="rotated-out"))
+        self.assertIsNone(identity)
+        self.assertEqual(err, "bad token signature")
+
+    def test_tampered_payload_rejected(self):
+        header, payload, signature = self._token().split(".")
+        body = json.loads(base64.urlsafe_b64decode(payload + "=="))
+        body["sub"] = "mallory"
+        forged_payload = (
+            base64.urlsafe_b64encode(json.dumps(body).encode("utf-8"))
+            .rstrip(b"=")
+            .decode("ascii")
+        )
+        identity, err = self.verifier.verify(f"{header}.{forged_payload}.{signature}")
+        self.assertIsNone(identity)
+        self.assertEqual(err, "bad token signature")
+
+    def test_hs256_token_rejected_under_rs256(self):
+        # Algorithm-confusion defence: a token claiming HS256 must not be
+        # accepted by an RS256 verifier, even though both are JWTs.
+        forged = encode_jwt_hs256({"sub": "carol"}, "any-secret")
+        identity, err = self.verifier.verify(forged)
+        self.assertIsNone(identity)
+        self.assertEqual(err, "unsupported token algorithm")
+
+    def test_kid_selected_among_multiple_keys(self):
+        store = JwksKeyStore(lambda: jwks_document("key-a", "key-b"), clock=_clock)
+        verifier = OAuth2Verifier(
+            algorithm="RS256", key_store=store, leeway_seconds=0, clock=_clock
+        )
+        token = sign_jwt_rs256({"sub": "carol", "exp": FIXED_NOW + 100}, kid="key-b")
+        identity, err = verifier.verify(token)
+        self.assertIsNone(err)
+        self.assertEqual(identity.client_id, "carol")
+
+
+class RsaVerifyPrimitiveTest(unittest.TestCase):
+    def test_rejects_signature_of_wrong_length(self):
+        from tests.rsa_fixture import RSA_E, RSA_N
+
+        self.assertFalse(rsa_pkcs1_v15_sha256_verify(RSA_N, RSA_E, b"\x00", b"msg"))
+
+
+class JwksKeyStoreTest(unittest.TestCase):
+    def test_document_cached_until_ttl(self):
+        calls = []
+
+        def loader():
+            calls.append(1)
+            return jwks_document("k1")
+
+        store = JwksKeyStore(loader, cache_seconds=300, clock=_clock)
+        self.assertIsNotNone(store.get("k1"))
+        self.assertIsNotNone(store.get("k1"))
+        self.assertEqual(len(calls), 1)
+
+    def test_unknown_kid_triggers_refresh_after_rotation(self):
+        now = [1000.0]
+        published = ["old"]
+
+        def clock():
+            return now[0]
+
+        def loader():
+            return jwks_document(published[0])
+
+        store = JwksKeyStore(loader, cache_seconds=300, clock=clock)
+        self.assertIsNotNone(store.get("old"))
+        published[0] = "new"  # the issuer rotated its signing key
+        now[0] += 60  # past the minimum refresh interval
+        self.assertIsNotNone(store.get("new"))
+
+    def test_failed_fetch_keeps_known_keys(self):
+        now = [1000.0]
+        fail = [False]
+
+        def clock():
+            return now[0]
+
+        def loader():
+            if fail[0]:
+                raise OSError("issuer unreachable")
+            return jwks_document("k1")
+
+        store = JwksKeyStore(loader, cache_seconds=10, clock=clock)
+        self.assertIsNotNone(store.get("k1"))
+        fail[0] = True
+        now[0] += 100  # force a refresh attempt that will fail
+        self.assertIsNotNone(store.get("k1"))
+
+
 def _api_key_config(raw_key="alice-key", client_id="alice", roles=("user",)):
     config = base_config()
     config["auth"] = {
@@ -217,6 +350,51 @@ class HttpAuthTest(unittest.TestCase):
                 self.assertEqual(bad_status, 401)
         finally:
             os.environ.pop("MCP_GATEWAY_JWT_SECRET", None)
+
+    def test_oauth2_rs256_jwks_file_end_to_end(self):
+        with tempfile.NamedTemporaryFile(
+            "w", suffix=".json", delete=False, encoding="utf-8"
+        ) as fh:
+            json.dump(jwks_document("test-key-1"), fh)
+            jwks_path = fh.name
+        try:
+            config = base_config()
+            config["auth"] = {
+                "enabled": True,
+                "api_keys": [],
+                "oauth2": {
+                    "enabled": True,
+                    "algorithm": "RS256",
+                    "issuer": "https://issuer.example.com/",
+                    "audience": "mcp-gateway",
+                    "jwks_path": jwks_path,
+                },
+            }
+            token = sign_jwt_rs256(
+                {
+                    "sub": "erin",
+                    "iss": "https://issuer.example.com/",
+                    "aud": "mcp-gateway",
+                    "exp": __import__("time").time() + 300,
+                    "roles": ["user"],
+                }
+            )
+            with GatewayHarness(config) as harness:
+                ok_status, ok_body = harness.post_mcp(
+                    {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+                    headers={"Authorization": f"Bearer {token}"},
+                )
+                self.assertEqual(ok_status, 200)
+                self.assertIn("tools", ok_body["result"])
+
+                forged = encode_jwt_hs256({"sub": "erin"}, "guessed-secret")
+                bad_status, _ = harness.post_mcp(
+                    {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+                    headers={"Authorization": f"Bearer {forged}"},
+                )
+                self.assertEqual(bad_status, 401)
+        finally:
+            os.unlink(jwks_path)
 
 
 if __name__ == "__main__":
