@@ -31,6 +31,7 @@ concrete so an operator can decide whether the gateway fits their setting.
 | One client overwhelming a backend | Per-client and per-tool token buckets bound burst and sustained rates, and daily quotas bound total volume. |
 | A large request body exhausting memory | Requests over `server.max_body_bytes` are refused with `413` from their declared length, before authentication or any read, and the read is clamped so an under-declared length cannot stream past the cap. |
 | DNS rebinding against a locally bound gateway | Requests carrying a browser `Origin` are denied unless the exact value appears in `server.allowed_origins`. Non-browser clients normally omit this header. |
+| A configuration typo silently disabling a control | Unknown sections and fields are rejected during startup, including nested authentication, policy, limit, and audit fields. |
 | Secrets leaking into logs or errors | Arguments are redacted by field name and free text by pattern before anything is written to the audit store or returned in an error. Redaction errs toward over-masking. |
 | The audit trail being read by the wrong people | `GET /audit` requires a role listed in `audit.admin_roles`. |
 | Injection through audit queries | Queries are fully parameterized; filter values are never concatenated into SQL. |

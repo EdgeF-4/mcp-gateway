@@ -2,12 +2,10 @@
 
 The configuration is a single JSON document. It is loaded once at startup into a
 tree of frozen dataclasses so the rest of the code works with typed objects
-rather than raw dictionaries. Unknown sections are ignored rather than rejected
-so a newer config can still be read by an older build.
-
-The loader is deliberately strict about the shape of the sections it does
-understand: a malformed upstream or a non-integer port fails fast with a clear
-``ConfigError`` instead of surfacing as a confusing runtime fault later.
+rather than raw dictionaries. Unknown sections and fields are rejected. A typo
+in a security control must fail closed instead of silently disabling
+authentication, policy, or auditing. Other shape errors also fail fast with a
+clear ``ConfigError`` instead of surfacing as a confusing runtime fault later.
 """
 
 import json
@@ -138,8 +136,20 @@ def _as_dict(value, where):
     return value
 
 
+def _reject_unknown(d, allowed, where):
+    unknown = sorted(set(d) - set(allowed))
+    if unknown:
+        fields = ", ".join(repr(field) for field in unknown)
+        raise ConfigError(f"{where}: unknown field(s): {fields}")
+
+
 def _parse_server(d):
     d = _as_dict(d, "server")
+    _reject_unknown(
+        d,
+        {"host", "port", "request_timeout_seconds", "max_body_bytes", "allowed_origins"},
+        "server",
+    )
     try:
         port = int(d.get("port", 8080))
     except (TypeError, ValueError):
@@ -172,6 +182,7 @@ def _parse_server(d):
 
 def _parse_routing(d):
     d = _as_dict(d, "routing")
+    _reject_unknown(d, {"namespace_separator"}, "routing")
     sep = str(d.get("namespace_separator", "__"))
     if not sep:
         raise ConfigError("routing.namespace_separator must not be empty")
@@ -189,6 +200,11 @@ def _parse_upstreams(items):
         where = f"upstreams[{index}]"
         if not isinstance(item, dict):
             raise ConfigError(f"{where}: expected an object")
+        _reject_unknown(
+            item,
+            {"name", "transport", "command", "args", "env", "cwd", "enabled"},
+            where,
+        )
         name = str(_require(item, "name", where))
         if name in seen:
             raise ConfigError(f"{where}: duplicate upstream name '{name}'")
@@ -224,6 +240,23 @@ def _parse_oauth2(d):
     d = _as_dict(d, "auth.oauth2")
     if not d:
         return None
+    _reject_unknown(
+        d,
+        {
+            "enabled",
+            "issuer",
+            "audience",
+            "algorithm",
+            "hs256_secret_env",
+            "jwks_path",
+            "jwks_url",
+            "jwks_cache_seconds",
+            "client_id_claim",
+            "roles_claim",
+            "leeway_seconds",
+        },
+        "auth.oauth2",
+    )
     try:
         leeway = int(d.get("leeway_seconds", 30))
     except (TypeError, ValueError):
@@ -278,6 +311,7 @@ def _parse_api_keys(items):
         where = f"auth.api_keys[{index}]"
         if not isinstance(item, dict):
             raise ConfigError(f"{where}: expected an object")
+        _reject_unknown(item, {"client_id", "key_sha256", "roles"}, where)
         client_id = str(_require(item, "client_id", where))
         key_sha256 = str(_require(item, "key_sha256", where)).lower()
         if len(key_sha256) != 64 or any(c not in "0123456789abcdef" for c in key_sha256):
@@ -299,6 +333,7 @@ def _parse_auth(d):
     if d is None:
         return None
     d = _as_dict(d, "auth")
+    _reject_unknown(d, {"enabled", "api_keys", "oauth2"}, "auth")
     return AuthConfig(
         enabled=bool(d.get("enabled", False)),
         api_keys=_parse_api_keys(d.get("api_keys")),
@@ -322,6 +357,7 @@ def _parse_policy(d):
     if d is None:
         return None
     d = _as_dict(d, "policy")
+    _reject_unknown(d, {"default", "rules"}, "policy")
     default = str(d.get("default", "deny")).lower()
     if default not in ("allow", "deny"):
         raise ConfigError("policy.default must be 'allow' or 'deny'")
@@ -333,6 +369,7 @@ def _parse_policy(d):
         where = f"policy.rules[{index}]"
         if not isinstance(item, dict):
             raise ConfigError(f"{where}: expected an object")
+        _reject_unknown(item, {"client_id", "roles", "allow", "deny"}, where)
         rules.append(
             PolicyRule(
                 client_id=_opt_str(item.get("client_id")),
@@ -346,6 +383,7 @@ def _parse_policy(d):
 
 def _parse_rate_rule(d, where):
     d = _as_dict(d, where)
+    _reject_unknown(d, {"per_minute", "burst"}, where)
     try:
         per_minute = int(d["per_minute"])
     except (KeyError, TypeError, ValueError):
@@ -366,6 +404,9 @@ def _parse_rate_limits(d):
     if d is None:
         return None
     d = _as_dict(d, "rate_limits")
+    _reject_unknown(
+        d, {"enabled", "default", "per_client", "per_tool", "quotas"}, "rate_limits"
+    )
     default_raw = d.get("default", {"per_minute": 60, "burst": 10})
     default = _parse_rate_rule(default_raw, "rate_limits.default")
 
@@ -382,6 +423,7 @@ def _parse_rate_limits(d):
     quotas = {}
     for client_id, quota in _as_dict(d.get("quotas"), "rate_limits.quotas").items():
         quota = _as_dict(quota, f"rate_limits.quotas.{client_id}")
+        _reject_unknown(quota, {"per_day"}, f"rate_limits.quotas.{client_id}")
         if "per_day" in quota:
             try:
                 per_day = int(quota["per_day"])
@@ -404,6 +446,7 @@ def _parse_audit(d):
     if d is None:
         return None
     d = _as_dict(d, "audit")
+    _reject_unknown(d, {"enabled", "database_path", "redact", "admin_roles"}, "audit")
     roles = d.get("admin_roles", ["admin"])
     if not isinstance(roles, list):
         raise ConfigError("audit.admin_roles must be a list")
@@ -419,6 +462,11 @@ def from_dict(raw):
     """Build a :class:`Config` from an already-parsed JSON document."""
     if not isinstance(raw, dict):
         raise ConfigError("configuration root must be a JSON object")
+    _reject_unknown(
+        raw,
+        {"server", "routing", "upstreams", "auth", "policy", "rate_limits", "audit"},
+        "configuration",
+    )
     return Config(
         server=_parse_server(raw.get("server")),
         routing=_parse_routing(raw.get("routing")),

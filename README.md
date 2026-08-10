@@ -171,7 +171,8 @@ TLS-terminating reverse proxy in front before allowing remote access. See
 Configuration is a single JSON file. It holds credentials and per-deployment
 settings, so it is gitignored and should be `chmod 600`. The signing secret for
 OAuth2 is never stored in the file; it is read from an environment variable named
-in the config. Start from `config.example.json`.
+in the config. Start from `config.example.json`. Unknown sections and fields are
+rejected so a typo cannot silently disable a security control.
 
 ### `server`
 

@@ -81,9 +81,13 @@ class ConfigTest(unittest.TestCase):
         with self.assertRaises(ConfigError):
             from_dict(raw)
 
-    def test_unknown_sections_are_ignored(self):
-        cfg = from_dict({"upstreams": [], "future_section": {"anything": 1}})
-        self.assertIn("future_section", cfg.raw)
+    def test_unknown_sections_are_rejected(self):
+        with self.assertRaises(ConfigError):
+            from_dict({"upstreams": [], "future_section": {"anything": 1}})
+
+    def test_misspelled_auth_field_is_rejected(self):
+        with self.assertRaises(ConfigError):
+            from_dict({"upstreams": [], "auth": {"enable": True}})
 
     def test_load_config_round_trip(self):
         with tempfile.TemporaryDirectory() as tmp:
