@@ -23,6 +23,7 @@ class ServerConfig:
     port: int = 8080
     request_timeout_seconds: float = 30.0
     max_body_bytes: int = 1048576
+    allowed_origins: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -157,11 +158,15 @@ def _parse_server(d):
         raise ConfigError("server.max_body_bytes must be an integer")
     if max_body <= 0:
         raise ConfigError("server.max_body_bytes must be positive")
+    allowed_origins = d.get("allowed_origins", [])
+    if not isinstance(allowed_origins, list):
+        raise ConfigError("server.allowed_origins must be a list")
     return ServerConfig(
         host=str(d.get("host", "127.0.0.1")),
         port=port,
         request_timeout_seconds=timeout,
         max_body_bytes=max_body,
+        allowed_origins=tuple(str(origin) for origin in allowed_origins),
     )
 
 

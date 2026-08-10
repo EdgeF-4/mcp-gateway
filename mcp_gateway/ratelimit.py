@@ -11,6 +11,7 @@ The clock is injectable so the behaviour is fully deterministic under test.
 
 import threading
 import time
+from collections import deque
 from dataclasses import dataclass
 
 from .jsonrpc import QUOTA_EXCEEDED, RATE_LIMITED
@@ -65,7 +66,7 @@ class RateLimiter:
         self._lock = threading.Lock()
         self._client_buckets = {}
         self._tool_buckets = {}
-        self._quota_state = {}
+        self._quota_events = {}
 
     def check(self, client_id, server, tool_name):
         if not self.enabled:
@@ -77,12 +78,14 @@ class RateLimiter:
                 buckets.append(self._tool_bucket(client_id, tool_name))
 
             quota_limit = self._quotas.get(client_id, {}).get("per_day")
-            day = int(self._clock() // SECONDS_PER_DAY)
-            quota_count = 0
+            now = self._clock()
+            quota_events = None
             if quota_limit is not None:
-                stored_day, stored_count = self._quota_state.get(client_id, (day, 0))
-                quota_count = stored_count if stored_day == day else 0
-                if quota_count >= quota_limit:
+                quota_events = self._quota_events.setdefault(client_id, deque())
+                cutoff = now - SECONDS_PER_DAY
+                while quota_events and quota_events[0] <= cutoff:
+                    quota_events.popleft()
+                if len(quota_events) >= quota_limit:
                     return Decision(
                         False,
                         "quota_exceeded",
@@ -95,8 +98,8 @@ class RateLimiter:
 
             for bucket in buckets:
                 bucket.consume()
-            if quota_limit is not None:
-                self._quota_state[client_id] = (day, quota_count + 1)
+            if quota_events is not None:
+                quota_events.append(now)
             return _ALLOW
 
     def _client_bucket(self, client_id):

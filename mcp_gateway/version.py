@@ -2,6 +2,6 @@
 
 __version__ = "0.1.0"
 
-# The MCP protocol revision the gateway advertises during the initialize
-# handshake. Upstreams may negotiate their own revision independently.
+# The initialization-era MCP protocol revision supported by this release. The
+# incoming HTTP transport is project-specific; upstream stdio uses this revision.
 PROTOCOL_VERSION = "2024-11-05"

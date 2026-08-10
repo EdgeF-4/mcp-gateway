@@ -30,6 +30,7 @@ concrete so an operator can decide whether the gateway fits their setting.
 | A client reaching a tool it should not | Policy is evaluated on every call with deny taking precedence, and the catalog a client sees is filtered to its allowed tools, so disallowed tools are neither listed nor callable. |
 | One client overwhelming a backend | Per-client and per-tool token buckets bound burst and sustained rates, and daily quotas bound total volume. |
 | A large request body exhausting memory | Requests over `server.max_body_bytes` are refused with `413` from their declared length, before authentication or any read, and the read is clamped so an under-declared length cannot stream past the cap. |
+| DNS rebinding against a locally bound gateway | Requests carrying a browser `Origin` are denied unless the exact value appears in `server.allowed_origins`. Non-browser clients normally omit this header. |
 | Secrets leaking into logs or errors | Arguments are redacted by field name and free text by pattern before anything is written to the audit store or returned in an error. Redaction errs toward over-masking. |
 | The audit trail being read by the wrong people | `GET /audit` requires a role listed in `audit.admin_roles`. |
 | Injection through audit queries | Queries are fully parameterized; filter values are never concatenated into SQL. |
@@ -43,6 +44,9 @@ concrete so an operator can decide whether the gateway fits their setting.
 - Transport security (TLS) is expected to be terminated by a reverse proxy in
   front of the gateway. The gateway speaks plain HTTP and should not be exposed
   directly to a hostile network.
+- The incoming HTTP interface is a project-specific synchronous transport for
+  the `2024-11-05` method set. It is not the standard HTTP+SSE or Streamable HTTP
+  transport and is not directly interoperable with current MCP SDK clients.
 - Rate-limit and quota state is per instance and in memory. Several instances
   behind a load balancer would not share limits without an external store.
 - Redaction is heuristic. It is a strong secondary defense, not a licence to put
@@ -58,6 +62,8 @@ concrete so an operator can decide whether the gateway fits their setting.
 ## Operational guidance
 
 - Keep `config.json` at mode `600` and owned by the gateway's user.
+- Treat upstream `env` values in `config.json` as sensitive. Prefer a wrapper
+  process or another runtime injection mechanism for upstream secrets.
 - Rotate API keys by replacing their digests; rotate the OAuth2 secret by
   changing the environment variable and restarting.
 - Treat the audit database as sensitive even though it is redacted, and back it

@@ -1,13 +1,19 @@
 # MCP Gateway
 
-A self-hostable control plane that sits in front of your Model Context Protocol
-(MCP) servers and adds the operational layer that raw MCP leaves out:
+A self-hostable, MCP-aware control plane for `tools/list` and `tools/call`. It
+sits in front of Model Context Protocol (MCP) stdio servers and adds
 authentication, per-tool policy, rate limiting and quotas, and a redacted audit
-trail of every tool call.
+trail of authenticated tool calls.
 
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue)
 ![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)
 ![Runtime dependencies: none](https://img.shields.io/badge/runtime%20dependencies-none-brightgreen)
+
+> **Protocol compatibility:** Version 0.1.0 implements the initialization-era
+> `2024-11-05` method set. Upstreams use the standard stdio transport. Clients
+> use this project's documented, synchronous JSON-RPC-over-HTTP transport, not
+> the standard 2024 HTTP+SSE transport or newer Streamable HTTP transport. It is
+> therefore not yet a drop-in endpoint for current MCP SDK clients.
 
 ## The problem
 
@@ -24,9 +30,9 @@ them. Neither is a good answer once real clients and real data are involved.
 
 ## What this is
 
-MCP Gateway is a single process that speaks MCP to your clients on one side and
-to one or more upstream MCP servers on the other. In between it runs a short,
-explicit pipeline:
+MCP Gateway is a single process that accepts its documented JSON-RPC HTTP calls
+on one side and speaks MCP over stdio to one or more upstream servers on the
+other. In between it runs a short, explicit pipeline:
 
 ```
 client  ->  authenticate  ->  policy  ->  rate limit  ->  route  ->  upstream
@@ -46,8 +52,9 @@ only sees, and can only call, the tools its identity is permitted to use.
   policy, limits, and the audit log all share.
 - Policy outside the server. Allow and deny rules live in the gateway, so you
   can restrict a tool without modifying or trusting the server that provides it.
-- A real audit trail. Every call, including denied and rate-limited attempts, is
-  recorded to a queryable store with secrets stripped out.
+- A real audit trail. Every authenticated tool call, including policy-denied and
+  rate-limited attempts, is recorded to a queryable store with secrets stripped
+  out. Requests rejected during authentication are not recorded.
 - Blast-radius control. Per-client and per-tool rate limits and daily quotas
   stop one caller, or one runaway loop, from overwhelming a backend.
 - Defense in depth for secrets. Secret-looking values are redacted before they
@@ -60,25 +67,24 @@ for the same reason: the controls and the protocol live in different places.
 
 | Capability | Controls in each server | Generic API gateway | MCP Gateway |
 | --- | --- | --- | --- |
-| Understands MCP (`tools/list`, `tools/call`) | Yes, per server | No, sees opaque HTTP | Yes |
+| Understands MCP (`tools/list`, `tools/call`) | Yes, per server | Usually needs a custom body-inspection plugin | Yes |
 | One unified, namespaced tool catalog | No | No | Yes |
 | Allow and deny by individual tool | Reimplemented per server | Route and method only | Yes |
 | One identity shared by policy, limits, and audit | No, per server | Partial | Yes |
 | Tool arguments redacted in logs and errors | Do it yourself | No | Yes |
-| Audit trail of tool calls, including denied ones | Do it yourself | Access logs, not tool-aware | Yes |
+| Audit trail of authenticated tool calls, including denied ones | Do it yourself | Access logs, not tool-aware | Yes |
 | Rate limits per client and per tool | Do it yourself | Per route, not per tool | Yes |
 | Operational cost | Every server reimplements it | Another service to run and tune | One process, zero dependencies |
 
 A generic API gateway like nginx, Kong, or Envoy can terminate TLS and rate-limit
-a path, but every MCP call is the same `POST /mcp`. It cannot tell
-`tools/call name=delete_repository` from `tools/call name=read_file`, so it
-cannot authorize, limit, or audit at the level that actually matters for tools.
+a path. Distinguishing `tools/call name=delete_repository` from
+`tools/call name=read_file` on the same `POST /mcp` path normally requires a
+custom body-inspection plugin and MCP-specific policy.
 
 Building the controls into each server makes every server reimplement
 authentication, per-tool policy, rate limiting, audit, and redaction, and trust
-each one to get all of it right. MCP Gateway does it once, in front, in a process
-that speaks the protocol, so a new upstream inherits the whole control plane
-without writing any of it.
+each one to get all of it right. MCP Gateway does it once, in front, so a new
+stdio upstream inherits the whole control plane without writing any of it.
 
 ## Features
 
@@ -156,8 +162,9 @@ docker compose up --build
 ```
 
 The compose file mounts `config.json` read-only and persists the audit database
-in a named volume. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the
-container layout.
+in a named volume. Its published port binds to host loopback by default. Put a
+TLS-terminating reverse proxy in front before allowing remote access. See
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the container layout.
 
 ## Configuration reference
 
@@ -174,6 +181,7 @@ in the config. Start from `config.example.json`.
 | `port` | `8080` | Port to listen on. |
 | `request_timeout_seconds` | `30` | How long to wait for an upstream response. |
 | `max_body_bytes` | `1048576` | Largest accepted request body. A larger request is refused with `413` before it is read. |
+| `allowed_origins` | `[]` | Exact browser `Origin` values allowed to call the server. Unlisted origins are refused to prevent DNS rebinding. Non-browser clients normally omit `Origin`. |
 
 ### `routing`
 
@@ -278,7 +286,7 @@ quota; nothing is consumed unless all of them have room.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| `POST` | `/mcp` | The MCP JSON-RPC endpoint. Accepts a single message or a batch. |
+| `POST` | `/mcp` | Project-specific synchronous JSON-RPC endpoint for the supported MCP methods. Accepts a single message or a batch. |
 | `GET` | `/healthz` | Liveness check. |
 | `GET` | `/audit` | Query the audit trail. Requires an admin role. |
 
@@ -286,16 +294,17 @@ quota; nothing is consumed unless all of them have room.
 
 The gateway is a trust boundary. Clients are untrusted until authenticated;
 upstream servers are trusted to do what their tools say but are never shown a
-client's raw credentials. Secrets are kept out of the configuration file (key
-digests only, signing secret in the environment) and out of the logs (redaction
-before write). The full analysis, including residual risks and non-goals, is in
-[docs/THREAT_MODEL.md](docs/THREAT_MODEL.md).
+client's raw credentials. Gateway API keys are stored as digests and the signing
+secret comes from the environment. The configuration is still sensitive because
+operators may place upstream environment values in it. Audit data is redacted
+before write by default. The full analysis, including residual risks and
+non-goals, is in [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md).
 
 ## Testing
 
 The suite starts a real gateway, a real HTTP server on an ephemeral port, and a
 real stub upstream as a child process, so tests exercise the same path a
-production request takes.
+deployed request takes.
 
 ```bash
 python3 -m unittest discover -s tests -t .
@@ -326,6 +335,11 @@ tests/           the test suite
 
 This is a focused implementation, and it is honest about its edges:
 
+- The incoming HTTP endpoint is a project-specific synchronous transport for the
+  `2024-11-05` method set. It does not implement the standard 2024 HTTP+SSE
+  transport, 2025+ Streamable HTTP, or the current per-request protocol-version
+  negotiation and discovery flow. Standard current MCP clients will need a
+  compatible adapter. This is the main interoperability gap.
 - Upstreams are spoken to over stdio. An HTTP upstream transport is a natural
   next step; the `upstream` module is structured to accept one.
 - OAuth2 verification covers HS256 and RS256, which together fit shared-secret

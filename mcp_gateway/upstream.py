@@ -81,6 +81,13 @@ class StdioUpstream:
                 "clientInfo": {"name": "mcp-gateway", "version": __version__},
             },
         )
+        negotiated = result.get("protocolVersion")
+        if negotiated != PROTOCOL_VERSION:
+            self.stop()
+            raise UpstreamError(
+                f"upstream '{self.name}' selected unsupported protocol version "
+                f"'{negotiated}' (expected '{PROTOCOL_VERSION}')"
+            )
         self.server_info = result.get("serverInfo")
         self.capabilities = result.get("capabilities")
         self._notify("notifications/initialized")
@@ -118,9 +125,23 @@ class StdioUpstream:
     # -- public calls ------------------------------------------------------
 
     def list_tools(self):
-        result = self._request("tools/list", {})
-        tools = result.get("tools", [])
-        return tools if isinstance(tools, list) else []
+        tools = []
+        cursor = None
+        seen_cursors = set()
+        while True:
+            params = {"cursor": cursor} if cursor is not None else {}
+            result = self._request("tools/list", params)
+            page = result.get("tools", [])
+            if isinstance(page, list):
+                tools.extend(page)
+            cursor = result.get("nextCursor")
+            if cursor is None:
+                return tools
+            if not isinstance(cursor, str) or not cursor or cursor in seen_cursors:
+                raise UpstreamError(
+                    f"upstream '{self.name}' returned an invalid tools/list cursor"
+                )
+            seen_cursors.add(cursor)
 
     def call_tool(self, name, arguments):
         return self._request("tools/call", {"name": name, "arguments": arguments or {}})

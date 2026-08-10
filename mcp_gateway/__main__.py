@@ -3,6 +3,7 @@
 import argparse
 import signal
 import sys
+import threading
 
 from .app import build_gateway
 from .config import load_config
@@ -47,8 +48,18 @@ def main(argv=None):
         file=sys.stderr,
     )
 
+    shutdown_started = threading.Event()
+
     def _shutdown(signum, frame):
-        httpd.shutdown()
+        # BaseServer.shutdown() must run in a different thread from
+        # serve_forever(). Signal handlers run on the main thread, so calling it
+        # directly here deadlocks the process instead of stopping it.
+        if shutdown_started.is_set():
+            return
+        shutdown_started.set()
+        threading.Thread(
+            target=httpd.shutdown, name="mcp-gateway-shutdown", daemon=True
+        ).start()
 
     signal.signal(signal.SIGINT, _shutdown)
     signal.signal(signal.SIGTERM, _shutdown)

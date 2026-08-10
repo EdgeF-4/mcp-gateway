@@ -3,7 +3,7 @@ services:
     build: .
     image: mcp-gateway:latest
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     volumes:
       # Your local configuration, mounted read-only.
       - ./config.json:/app/config.json:ro

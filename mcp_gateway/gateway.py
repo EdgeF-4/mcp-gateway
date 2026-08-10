@@ -116,32 +116,43 @@ class Gateway:
 
         method = message.get("method")
         msg_id = message.get("id")
-        params = message.get("params") or {}
+        is_notification = jsonrpc.is_notification(message)
+
+        params = message.get("params")
+        if params is None:
+            params = {}
+        if not isinstance(params, dict):
+            if is_notification:
+                return None
+            return jsonrpc.error(msg_id, jsonrpc.INVALID_PARAMS, "params must be an object")
 
         if method == "initialize":
-            return jsonrpc.success(
+            reply = jsonrpc.success(
                 msg_id,
                 {
-                    "protocolVersion": params.get("protocolVersion", PROTOCOL_VERSION),
+                    "protocolVersion": PROTOCOL_VERSION,
                     "capabilities": {"tools": {"listChanged": False}},
                     "serverInfo": {"name": "mcp-gateway", "version": __version__},
                 },
             )
-        if msg_id is None:
-            return None
+            return None if is_notification else reply
         if method == "ping":
-            return jsonrpc.success(msg_id, {})
+            return None if is_notification else jsonrpc.success(msg_id, {})
         if method == "tools/list":
             tools = [
                 entry["tool"]
                 for entry in self.catalog()
                 if self._is_visible(identity, entry)
             ]
-            return jsonrpc.success(msg_id, {"tools": tools})
+            reply = jsonrpc.success(msg_id, {"tools": tools})
+            return None if is_notification else reply
         if method == "tools/call":
-            return self._call_tool(
+            reply = self._call_tool(
                 msg_id, identity, params.get("name"), params.get("arguments") or {}
             )
+            return None if is_notification else reply
+        if is_notification:
+            return None
         return jsonrpc.error(msg_id, jsonrpc.METHOD_NOT_FOUND, f"method not found: {method}")
 
     def _is_visible(self, identity, entry):
@@ -186,6 +197,8 @@ class Gateway:
         latency_ms = int((time.monotonic() - started) * 1000)
         status = "error" if isinstance(result, dict) and result.get("isError") else "ok"
         self._record(identity, server_name, original, arguments, status, latency_ms, None)
+        if status == "error" and self.redactor is not None:
+            result = self.redactor.redact(result)
         return jsonrpc.success(msg_id, result)
 
     # -- helpers wired by later stages -------------------------------------

@@ -113,6 +113,21 @@ class RateLimiterTest(unittest.TestCase):
         clock.advance(86400)
         self.assertTrue(lim.check("alice", "demo", "demo__echo").allowed)
 
+    def test_daily_quota_uses_a_rolling_window(self):
+        clock = FakeClock(start=86399)
+        lim = limiter(
+            {
+                "default": {"per_minute": 600, "burst": 100},
+                "quotas": {"alice": {"per_day": 1}},
+            },
+            clock,
+        )
+        self.assertTrue(lim.check("alice", "demo", "demo__echo").allowed)
+        clock.advance(2)
+        self.assertFalse(lim.check("alice", "demo", "demo__echo").allowed)
+        clock.advance(86398)
+        self.assertTrue(lim.check("alice", "demo", "demo__echo").allowed)
+
 
 def _rate_limited_config():
     config = base_config()

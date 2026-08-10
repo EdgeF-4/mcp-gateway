@@ -59,9 +59,24 @@ class GatewayRequestHandler(BaseHTTPRequestHandler):
         # client that under-declares Content-Length cannot stream past the cap.
         return self.rfile.read(min(length, max_bytes))
 
+    def _reject_untrusted_origin(self):
+        """Reject browser-originated requests unless explicitly allowed.
+
+        Command-line and server-to-server clients normally omit ``Origin`` and
+        continue to work. Denying unlisted origins closes the DNS-rebinding path
+        to a gateway bound to a local interface.
+        """
+        origin = self.headers.get("Origin")
+        if origin is None or origin in self.gateway.config.server.allowed_origins:
+            return False
+        self._send_json(403, {"error": "origin not allowed"})
+        return True
+
     # -- routing -----------------------------------------------------------
 
     def do_GET(self):
+        if self._reject_untrusted_origin():
+            return
         path = urlparse(self.path).path
         if path == "/healthz":
             self._send_json(200, {"status": "ok"})
@@ -72,6 +87,8 @@ class GatewayRequestHandler(BaseHTTPRequestHandler):
         self._send_json(404, {"error": "not found"})
 
     def do_POST(self):
+        if self._reject_untrusted_origin():
+            return
         path = urlparse(self.path).path
         if path == "/mcp":
             self._handle_mcp()
@@ -114,6 +131,14 @@ class GatewayRequestHandler(BaseHTTPRequestHandler):
             return
 
         if isinstance(message, list):
+            if not message:
+                self._send_json(
+                    200,
+                    jsonrpc.error(
+                        None, jsonrpc.INVALID_REQUEST, "an empty JSON-RPC batch is invalid"
+                    ),
+                )
+                return
             responses = []
             for item in message:
                 reply = self.gateway.handle(item, identity)

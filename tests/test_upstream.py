@@ -54,5 +54,36 @@ class StdioUpstreamTest(unittest.TestCase):
         self.assertEqual(results, {i: str(i) for i in range(20)})
 
 
+class PaginatedCatalogTest(unittest.TestCase):
+    def test_list_tools_follows_every_page(self):
+        cfg = from_dict(base_config()).upstreams[0]
+        upstream = StdioUpstream(cfg)
+        calls = []
+
+        def request(method, params):
+            calls.append((method, params))
+            if not params:
+                return {"tools": [{"name": "first"}], "nextCursor": "page-2"}
+            return {"tools": [{"name": "second"}]}
+
+        upstream._request = request
+        self.assertEqual(
+            [tool["name"] for tool in upstream.list_tools()], ["first", "second"]
+        )
+        self.assertEqual(
+            calls, [("tools/list", {}), ("tools/list", {"cursor": "page-2"})]
+        )
+
+    def test_list_tools_rejects_a_cursor_loop(self):
+        cfg = from_dict(base_config()).upstreams[0]
+        upstream = StdioUpstream(cfg)
+        upstream._request = lambda method, params: {
+            "tools": [],
+            "nextCursor": "same-page",
+        }
+        with self.assertRaises(UpstreamError):
+            upstream.list_tools()
+
+
 if __name__ == "__main__":
     unittest.main()

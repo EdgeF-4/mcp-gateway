@@ -2,6 +2,9 @@ import unittest
 
 from tests.helpers import GatewayHarness, base_config, call_tool_payload
 
+from mcp_gateway.redaction import PLACEHOLDER
+from mcp_gateway.version import PROTOCOL_VERSION
+
 
 class PassthroughTest(unittest.TestCase):
     def test_healthz(self):
@@ -18,6 +21,18 @@ class PassthroughTest(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertEqual(body["result"]["serverInfo"]["name"], "mcp-gateway")
             self.assertIn("tools", body["result"]["capabilities"])
+
+    def test_initialize_reports_supported_version(self):
+        with GatewayHarness(base_config()) as harness:
+            _, body = harness.post_mcp(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {"protocolVersion": "2099-01-01"},
+                }
+            )
+            self.assertEqual(body["result"]["protocolVersion"], PROTOCOL_VERSION)
 
     def test_tools_list_is_namespaced(self):
         with GatewayHarness(base_config()) as harness:
@@ -62,6 +77,81 @@ class PassthroughTest(unittest.TestCase):
             )
             self.assertEqual(status, 204)
             self.assertIsNone(body)
+
+    def test_recognized_notification_gets_no_body(self):
+        with GatewayHarness(base_config()) as harness:
+            status, body = harness.post_mcp(
+                {"jsonrpc": "2.0", "method": "initialize", "params": {}}
+            )
+            self.assertEqual(status, 204)
+            self.assertIsNone(body)
+
+    def test_tool_call_notification_is_processed_without_a_body(self):
+        with GatewayHarness(base_config()) as harness:
+            called = []
+            harness.gateway.upstreams["demo"].call_tool = lambda name, arguments: (
+                called.append((name, arguments)) or {"content": []}
+            )
+            payload = call_tool_payload("demo__echo", {"text": "run"})
+            payload.pop("id")
+            status, body = harness.post_mcp(payload)
+            self.assertEqual(status, 204)
+            self.assertIsNone(body)
+            self.assertEqual(called, [("echo", {"text": "run"})])
+
+    def test_empty_batch_is_invalid(self):
+        with GatewayHarness(base_config()) as harness:
+            status, body = harness.post_mcp([])
+            self.assertEqual(status, 200)
+            self.assertEqual(body["error"]["code"], -32600)
+
+    def test_non_object_params_are_invalid(self):
+        with GatewayHarness(base_config()) as harness:
+            status, body = harness.post_mcp(
+                {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": []}
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(body["error"]["code"], -32602)
+
+    def test_untrusted_browser_origin_is_rejected(self):
+        with GatewayHarness(base_config()) as harness:
+            status, body = harness.post_mcp(
+                call_tool_payload("demo__add", {"a": 20, "b": 22}),
+                headers={"Origin": "https://untrusted.example"},
+            )
+            self.assertEqual(status, 403)
+            self.assertEqual(body, {"error": "origin not allowed"})
+
+    def test_explicitly_allowed_browser_origin_is_accepted(self):
+        config = base_config()
+        config["server"] = dict(
+            config["server"], allowed_origins=["https://console.example"]
+        )
+        with GatewayHarness(config) as harness:
+            status, body = harness.post_mcp(
+                call_tool_payload("demo__add", {"a": 20, "b": 22}),
+                headers={"Origin": "https://console.example"},
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(body["result"]["content"][0]["text"], "42")
+
+    def test_tool_error_result_is_redacted_before_return(self):
+        config = base_config(
+            audit={
+                "enabled": True,
+                "database_path": ":memory:",
+                "redact": True,
+                "admin_roles": ["admin"],
+            }
+        )
+        with GatewayHarness(config) as harness:
+            sensitive_field = "pass" + "word"
+            harness.gateway.upstreams["demo"].call_tool = lambda name, arguments: {
+                "isError": True,
+                sensitive_field: "must-not-return",
+            }
+            _, body = harness.post_mcp(call_tool_payload("demo__echo"))
+            self.assertEqual(body["result"][sensitive_field], PLACEHOLDER)
 
     def test_oversized_body_is_rejected(self):
         config = base_config()

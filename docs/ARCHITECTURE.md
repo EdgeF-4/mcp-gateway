@@ -9,7 +9,7 @@ thing.
 
 ```mermaid
 flowchart LR
-    C[MCP client] -->|JSON-RPC over HTTP| S[HTTP server]
+    C[Custom HTTP client] -->|Synchronous JSON-RPC| S[HTTP server]
     S --> A[Authenticator]
     A --> G[Gateway core]
     G --> P[Policy engine]
@@ -27,7 +27,8 @@ If the diagram does not render, the same structure in text:
 ```
             +------------------ MCP Gateway -------------------+
             |                                                  |
- client --->|  HTTP server --> authenticate --> gateway core   |
+ HTTP ------>|  HTTP server --> authenticate --> gateway core   |
+ client      |                                                  |
             |                                     |   |   |     |
             |                          policy <---+   |   +---> audit (SQLite)
             |                          rate limit <---+         (redacted)
@@ -55,6 +56,10 @@ If the diagram does not render, the same structure in text:
 The control-plane components are optional. When a configuration section is
 absent the corresponding stage is skipped, so the same pipeline serves a bare
 passthrough and a fully locked-down deployment without branching.
+
+The incoming endpoint is a project-specific synchronous HTTP transport for the
+initialization-era `2024-11-05` methods. It is not the standard 2024 HTTP+SSE
+transport or newer Streamable HTTP transport. Upstream stdio is standard MCP.
 
 ## Request lifecycle
 
@@ -105,4 +110,5 @@ an unprivileged user. There is nothing to install because the runtime has no
 third-party dependencies. The configuration is mounted read-only at
 `/app/config.json` and the audit database lives in a writable volume at
 `/app/data`. The process binds the host and port from the configuration, so a
-container deployment sets `server.host` to `0.0.0.0`.
+container deployment sets `server.host` to `0.0.0.0`. Compose publishes the port
+on host loopback only; remote access should go through a TLS reverse proxy.

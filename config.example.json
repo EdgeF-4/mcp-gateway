@@ -3,7 +3,8 @@
     "host": "127.0.0.1",
     "port": 8080,
     "request_timeout_seconds": 30,
-    "max_body_bytes": 1048576
+    "max_body_bytes": 1048576,
+    "allowed_origins": []
   },
 
   "routing": {

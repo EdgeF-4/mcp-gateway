@@ -48,6 +48,21 @@ class ConfigTest(unittest.TestCase):
         cfg = from_dict({"server": {"max_body_bytes": 2048}, "upstreams": []})
         self.assertEqual(cfg.server.max_body_bytes, 2048)
 
+    def test_allowed_origins_default_and_override(self):
+        default = from_dict({"upstreams": []})
+        self.assertEqual(default.server.allowed_origins, ())
+        custom = from_dict(
+            {
+                "server": {"allowed_origins": ["https://console.example"]},
+                "upstreams": [],
+            }
+        )
+        self.assertEqual(custom.server.allowed_origins, ("https://console.example",))
+
+    def test_rejects_non_list_allowed_origins(self):
+        with self.assertRaises(ConfigError):
+            from_dict({"server": {"allowed_origins": "*"}, "upstreams": []})
+
     def test_rejects_unsupported_transport(self):
         with self.assertRaises(ConfigError):
             from_dict({"upstreams": [{"name": "x", "transport": "ssh", "command": "x"}]})
