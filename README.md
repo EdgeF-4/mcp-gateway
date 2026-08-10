@@ -1,19 +1,41 @@
-# MCP Gateway
+# MCP Gateway: legacy policy proxy
 
-A self-hostable, MCP-aware control plane for `tools/list` and `tools/call`. It
-sits in front of Model Context Protocol (MCP) stdio servers and adds
-authentication, per-tool policy, rate limiting and quotas, and a redacted audit
-trail of authenticated tool calls.
+MCP Gateway gives platform teams with legacy JSON-RPC callers one self-hosted
+control point for authenticating, authorizing, limiting, and auditing calls to
+several MCP stdio servers. It exists so those teams do not rebuild the same
+controls in every server, but it is not a current standard MCP gateway and
+current SDKs cannot connect to it directly.
 
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue)
 ![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)
 ![Runtime dependencies: none](https://img.shields.io/badge/runtime%20dependencies-none-brightgreen)
 
 > **Protocol compatibility:** Version 0.1.0 implements the initialization-era
-> `2024-11-05` method set. Upstreams use the standard stdio transport. Clients
-> use this project's documented, synchronous JSON-RPC-over-HTTP transport, not
-> the standard 2024 HTTP+SSE transport or newer Streamable HTTP transport. It is
-> therefore not yet a drop-in endpoint for current MCP SDK clients.
+> `2024-11-05` method set. Upstreams use standard stdio. Callers use this
+> project's synchronous JSON-RPC-over-HTTP transport. It is not the standard
+> 2024 HTTP+SSE transport or the current `2026-07-28` Streamable HTTP transport.
+> Do not put it in a current SDK configuration and expect it to work.
+
+## Prove the implemented scope in under a minute
+
+After cloning the repository, run:
+
+```bash
+python3 -m mcp_gateway --demo
+```
+
+The command starts the bundled stdio server and the real HTTP gateway on an
+available loopback port. It proves authentication, policy-filtered discovery,
+a namespaced tool call, redacted audit retrieval, and actionable caller errors.
+It then stops cleanly. Its temporary access values stay in memory and are not
+printed.
+
+The final two output lines state the boundary of that proof:
+
+```text
+SCOPE custom synchronous HTTP transport with legacy 2024-11-05 methods
+NOT VERIFIED current standard SDK interoperability
+```
 
 ## The problem
 
@@ -60,12 +82,13 @@ only sees, and can only call, the tools its identity is permitted to use.
 - Defense in depth for secrets. Secret-looking values are redacted before they
   reach the log or a client-facing error.
 
-## How it compares to the alternatives
+## How it compares to raw servers and generic HTTP proxies
 
-There are two other ways to put controls in front of MCP, and both fall short
-for the same reason: the controls and the protocol live in different places.
+Two simpler alternatives are controls inside each server and a generic HTTP
+proxy with no MCP-aware plugin. Their controls and protocol handling live in
+different places.
 
-| Capability | Controls in each server | Generic API gateway | MCP Gateway |
+| Capability | Controls in each server | Generic proxy without an MCP plugin | This project |
 | --- | --- | --- | --- |
 | Understands MCP (`tools/list`, `tools/call`) | Yes, per server | Usually needs a custom body-inspection plugin | Yes |
 | One unified, namespaced tool catalog | No | No | Yes |
@@ -76,8 +99,8 @@ for the same reason: the controls and the protocol live in different places.
 | Rate limits per client and per tool | Do it yourself | Per route, not per tool | Yes |
 | Operational cost | Every server reimplements it | Another service to run and tune | One process, zero dependencies |
 
-A generic API gateway like nginx, Kong, or Envoy can terminate TLS and rate-limit
-a path. Distinguishing `tools/call name=delete_repository` from
+A generic HTTP proxy can terminate TLS and rate-limit a path. Distinguishing
+`tools/call name=delete_repository` from
 `tools/call name=read_file` on the same `POST /mcp` path normally requires a
 custom body-inspection plugin and MCP-specific policy.
 
@@ -100,11 +123,32 @@ stdio upstream inherits the whole control plane without writing any of it.
 - Redaction of secret-looking values in logs and errors.
 - Multi-server routing with a single namespaced tool catalog.
 - Zero runtime dependencies. The whole gateway is built on the Python standard
-  library, so it is small, easy to audit, and trivial to self-host.
+  library and requires no runtime package install.
 
-## Quickstart
+## Executable claims
+
+Every implemented capability claimed above maps to a command here.
+
+| Capability | Command that demonstrates it |
+| --- | --- |
+| Custom HTTP front door, API key authentication, filtered catalog, namespaced call, redacted audit | `python3 -m mcp_gateway --demo` |
+| HS256 and RS256 verification, claim checks, key selection, tamper rejection | `python3 -m unittest tests.test_auth` |
+| Per-identity and per-role policy, rate limits, rolling quotas | `python3 -m unittest tests.test_policy tests.test_ratelimit` |
+| SQLite audit filters and secret redaction | `python3 -m unittest tests.test_audit tests.test_query tests.test_redaction` |
+| Multi-upstream routing, catalog pagination, stdio failure handling | `python3 -m unittest tests.test_passthrough tests.test_upstream` |
+| Request-size cap, browser-origin checks, strict config, clean lifecycle | `python3 -m unittest tests.test_passthrough tests.test_config tests.test_cli` |
+| Three caller failures with recovery actions | `python3 -m mcp_gateway --demo-errors` |
+| Zero third-party runtime packages | `python3 -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['dependencies'])"` |
+| Entire repository contract | `python3 -m unittest discover -s tests -t .` |
+
+These commands prove the custom transport described here. They do not prove
+compatibility with current standard SDKs.
+
+## Run a persistent local instance
 
 Requires Python 3.10 or newer. There is nothing to install.
+Run the one-command proof above first. Then create an operator-controlled
+configuration for a process that stays up:
 
 ```bash
 git clone https://github.com/EdgeF-4/mcp-gateway.git
@@ -128,18 +172,52 @@ In another terminal:
 
 ```bash
 # List the tools the "alice" identity is allowed to see.
-curl -s http://127.0.0.1:8080/mcp \
+curl --fail-with-body --silent --show-error http://127.0.0.1:8080/mcp \
   -H 'X-API-Key: example-key-for-alice' \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
 
 # Call one of them.
-curl -s http://127.0.0.1:8080/mcp \
+curl --fail-with-body --silent --show-error http://127.0.0.1:8080/mcp \
   -H 'X-API-Key: example-key-for-alice' \
   -d '{"jsonrpc":"2.0","id":2,"method":"tools/call",
        "params":{"name":"demo__echo","arguments":{"text":"hello"}}}'
 
 # Read the audit trail (the "ops" identity has the admin role).
-curl -s http://127.0.0.1:8080/audit -H 'X-API-Key: example-key-for-ops'
+curl --fail-with-body --silent --show-error http://127.0.0.1:8080/audit \
+  -H 'X-API-Key: example-key-for-ops'
+```
+
+The persistent example uses port `8080`. If startup says that port is busy,
+change `server.port` in `config.json`, validate again, and use the same port in
+the three commands above. The one-command proof avoids this conflict by asking
+the operating system for an available port.
+
+## Failure drills and fixes
+
+Run three real caller failures against an ephemeral local gateway:
+
+```bash
+python3 -m mcp_gateway --demo-errors
+```
+
+| Failure shown | Cause | Fix named by the response |
+| --- | --- | --- |
+| `missing credentials` | The request has no accepted authentication header. | Send an API key or Authorization header configured for this gateway. |
+| `invalid JSON` | The request body is truncated or is not UTF-8 JSON. | Send valid UTF-8 JSON. |
+| `access to this tool is not permitted` | The caller is authenticated but policy denies the namespaced tool. | Ask the operator to allow that tool for the caller or role. |
+
+Common startup failures are also actionable:
+
+| Error starts with | Cause | Next action |
+| --- | --- | --- |
+| `configuration error: configuration file not found` | The path after `--config` does not exist. | Fix the path, then rerun the printed `--check-config` command. |
+| `server error: could not listen on` | The configured address or port is unavailable. | Stop the listener or choose an available `server.port`, then start again. |
+| `startup error:` | An enabled stdio command is missing, exits, times out, or rejects the legacy revision. | Verify every enabled command and working directory, validate, then retry. |
+
+To reproduce the first startup failure safely:
+
+```bash
+python3 -m mcp_gateway --config does-not-exist.json --check-config
 ```
 
 ### Generate your own API keys
@@ -165,6 +243,20 @@ The compose file mounts `config.json` read-only and persists the audit database
 in a named volume. Its published port binds to host loopback by default. Put a
 TLS-terminating reverse proxy in front before allowing remote access. See
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the container layout.
+
+## Design decision and tradeoff
+
+The deliberate decision is a standard-library-only, single-process control
+pipeline with legacy stdio upstreams and a small custom synchronous HTTP edge.
+That choice gives the narrow intended operator a no-install demo and a compact
+code path to inspect instead of a framework, database service, and plugin
+stack.
+
+The tradeoff is interoperability and scale. This process has no current
+Streamable HTTP edge, no shared limit state, no upstream isolation, and fewer
+token algorithms than a full gateway platform. Use a current protocol gateway
+instead when standard SDK support, horizontal scale, container isolation,
+central telemetry, or a managed registry matters.
 
 ## Configuration reference
 
@@ -311,6 +403,25 @@ deployed request takes.
 python3 -m unittest discover -s tests -t .
 ```
 
+## Dependency policy
+
+Runtime dependencies are deliberately empty. `setuptools==84.0.0` is the only
+third-party build input and is pinned to the latest public release checked on
+2026-08-10. The optional container pins the reviewed `python:3.12-slim` digest
+instead of following a moving tag. Nothing is intentionally held back.
+
+Verify the package state with:
+
+```bash
+pip-audit .
+python3 -m pip index versions setuptools --disable-pip-version-check
+docker build -t mcp-gateway:local .
+```
+
+`pip-audit` is a review tool, not a runtime dependency. A successful image
+build does not prove the container operating system is free of known CVEs. Run
+an image scanner in the owner review environment before publishing an image.
+
 ## Project layout
 
 ```
@@ -326,15 +437,22 @@ mcp_gateway/
   redaction.py   masking of secret-looking values
   audit.py       SQLite audit store and query
   server.py      the HTTP front door
+  demo.py        ephemeral end-to-end proof with no printed access values
   app.py         wires configuration into a ready gateway
 docs/            architecture and threat model
 scripts/         key hashing and publishing helpers
 tests/           the test suite
 ```
 
-## Limitations and roadmap
+## What it does not do and who should not use it
 
-This is a focused implementation, and it is honest about its edges:
+Do not use this repository as the endpoint for a current standard SDK. Do not
+use it as an Internet-facing production gateway, a multi-instance limiter, or a
+sandbox for untrusted upstream code. Those needs require a current protocol
+gateway with an interoperability suite, TLS, shared state, and process or
+container isolation.
+
+The implemented limits are:
 
 - The incoming HTTP endpoint is a project-specific synchronous transport for the
   `2024-11-05` method set. It does not implement the standard 2024 HTTP+SSE
@@ -342,10 +460,12 @@ This is a focused implementation, and it is honest about its edges:
   negotiation and discovery flow. Standard current MCP clients will need a
   compatible adapter. This is the main interoperability gap.
 - Upstreams are spoken to over stdio. An HTTP upstream transport is a natural
-  next step; the `upstream` module is structured to accept one.
+  extension, but is not implemented.
 - OAuth2 verification covers HS256 and RS256, which together fit shared-secret
   and JWKS-based identity providers. Elliptic-curve algorithms (ES256, EdDSA)
-  are not implemented; an RS256 issuer is the supported asymmetric path.
+  are not implemented; an RS256 issuer is the supported asymmetric path. The
+  gateway validates configured bearer JWTs. It does not implement authorization
+  flows, dynamic client registration, discovery, or token issuance.
 - Rate-limit and quota state is in memory, which is correct for a single
   instance. Running several instances behind a load balancer would want a shared
   store.

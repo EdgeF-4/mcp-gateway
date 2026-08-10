@@ -7,7 +7,7 @@ import threading
 
 from .app import build_gateway
 from .config import load_config
-from .errors import ConfigError
+from .errors import ConfigError, UpstreamError
 from .server import GatewayHTTPServer
 from .version import __version__
 
@@ -15,23 +15,45 @@ from .version import __version__
 def main(argv=None):
     parser = argparse.ArgumentParser(
         prog="mcp-gateway",
-        description="A control plane in front of Model Context Protocol servers.",
+        description=(
+            "A legacy MCP stdio policy proxy with a custom synchronous HTTP caller edge."
+        ),
     )
     parser.add_argument(
         "--config", "-c", default="config.json", help="path to the configuration file"
     )
-    parser.add_argument(
+    mode_group = parser.add_mutually_exclusive_group()
+    mode_group.add_argument(
         "--check-config",
         action="store_true",
         help="validate the configuration and exit without serving",
     )
+    mode_group.add_argument(
+        "--demo",
+        action="store_true",
+        help="run a dependency-free end-to-end smoke test on an available local port",
+    )
+    mode_group.add_argument(
+        "--demo-errors",
+        action="store_true",
+        help="run the smoke test and print three handled failure examples",
+    )
     parser.add_argument("--version", action="version", version=f"mcp-gateway {__version__}")
     args = parser.parse_args(argv)
+
+    if args.demo or args.demo_errors:
+        from .demo import run_demo
+
+        return run_demo(show_failures=args.demo_errors)
 
     try:
         config = load_config(args.config)
     except ConfigError as exc:
-        print(f"configuration error: {exc}", file=sys.stderr)
+        print(
+            f"configuration error: {exc}. Next: fix {args.config}, then run "
+            f"'python3 -m mcp_gateway --config {args.config} --check-config'.",
+            file=sys.stderr,
+        )
         return 2
 
     if args.check_config:
@@ -41,13 +63,22 @@ def main(argv=None):
     gateway = build_gateway(config)
     httpd = None
     try:
-        gateway.start()
+        try:
+            gateway.start()
+        except (OSError, UpstreamError) as exc:
+            print(
+                f"startup error: {exc}. Next: verify every enabled upstream command "
+                "and working directory, then rerun --check-config and start again.",
+                file=sys.stderr,
+            )
+            return 1
         try:
             httpd = GatewayHTTPServer((config.server.host, config.server.port), gateway)
         except OSError as exc:
             print(
                 f"server error: could not listen on "
-                f"{config.server.host}:{config.server.port}: {exc}",
+                f"{config.server.host}:{config.server.port}: {exc}. Next: stop the process "
+                "using that port or set server.port to an available port, then start again.",
                 file=sys.stderr,
             )
             return 1

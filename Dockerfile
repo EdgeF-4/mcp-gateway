@@ -1,6 +1,8 @@
 # The runtime has no third-party dependencies, so there is nothing to install.
 # The image just carries the package and runs it as an unprivileged user.
-FROM python:3.12-slim
+# The digest was resolved and rebuilt on 2026-08-10. Pinning it makes the
+# reviewed container input reproducible instead of silently following a tag.
+FROM python:3.12-slim@sha256:229a2c5bfa27522db7815ea81f9bed70af17ccb9de9fc7ad142b1877b5830d36
 
 WORKDIR /app
 

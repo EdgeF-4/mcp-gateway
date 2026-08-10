@@ -45,6 +45,12 @@ class GatewayRequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _send_error(self, status, message, action):
+        """Send a plain HTTP error whose message tells the caller what to do."""
+        if "Next:" not in message:
+            message = f"{message.rstrip('.')}. Next: {action}."
+        self._send_json(status, {"error": message})
+
     def _declared_length(self):
         try:
             return int(self.headers.get("Content-Length", 0))
@@ -69,7 +75,11 @@ class GatewayRequestHandler(BaseHTTPRequestHandler):
         origin = self.headers.get("Origin")
         if origin is None or origin in self.gateway.config.server.allowed_origins:
             return False
-        self._send_json(403, {"error": "origin not allowed"})
+        self._send_error(
+            403,
+            "origin not allowed",
+            "add the exact Origin to server.allowed_origins or omit Origin for a non-browser client",
+        )
         return True
 
     # -- routing -----------------------------------------------------------
@@ -84,7 +94,11 @@ class GatewayRequestHandler(BaseHTTPRequestHandler):
         if path == "/audit":
             self._handle_audit_query()
             return
-        self._send_json(404, {"error": "not found"})
+        self._send_error(
+            404,
+            "endpoint not found",
+            "use GET /healthz, GET /audit, or POST /mcp",
+        )
 
     def do_POST(self):
         if self._reject_untrusted_origin():
@@ -93,7 +107,11 @@ class GatewayRequestHandler(BaseHTTPRequestHandler):
         if path == "/mcp":
             self._handle_mcp()
             return
-        self._send_json(404, {"error": "not found"})
+        self._send_error(
+            404,
+            "endpoint not found",
+            "use GET /healthz, GET /audit, or POST /mcp",
+        )
 
     # -- MCP endpoint ------------------------------------------------------
 
@@ -164,15 +182,27 @@ class GatewayRequestHandler(BaseHTTPRequestHandler):
     def _handle_audit_query(self):
         audit = self.gateway.audit
         if audit is None:
-            self._send_json(404, {"error": "audit logging is not enabled"})
+            self._send_error(
+                404,
+                "audit logging is not enabled",
+                "set audit.enabled to true, validate the config, and restart the gateway",
+            )
             return
 
         identity, auth_error = self.gateway.authenticate(self.headers)
         if identity is None:
-            self._send_json(401, {"error": auth_error or "unauthorized"})
+            self._send_error(
+                401,
+                auth_error or "unauthorized",
+                "send X-API-Key or Authorization with a configured credential",
+            )
             return
         if not audit.is_admin(identity):
-            self._send_json(403, {"error": "admin role required"})
+            self._send_error(
+                403,
+                "admin role required",
+                "use a credential whose identity has a role listed in audit.admin_roles",
+            )
             return
 
         params = dict(parse_qsl(urlparse(self.path).query))
@@ -183,6 +213,10 @@ class GatewayRequestHandler(BaseHTTPRequestHandler):
         try:
             rows = audit.query(filters=params, limit=limit)
         except ValueError as exc:
-            self._send_json(400, {"error": str(exc)})
+            self._send_error(
+                400,
+                str(exc),
+                "use only client, server, tool, status, since, until, and limit query fields",
+            )
             return
         self._send_json(200, {"count": len(rows), "events": rows})

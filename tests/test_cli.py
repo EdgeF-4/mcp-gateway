@@ -65,6 +65,55 @@ class CliLifecycleTest(unittest.TestCase):
                 )
         self.assertEqual(result.returncode, 1)
         self.assertIn("server error: could not listen on", result.stderr)
+        self.assertIn("Next:", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_missing_config_error_names_the_recovery_command(self):
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "mcp_gateway",
+                "--config",
+                "config-that-does-not-exist.json",
+                "--check-config",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("configuration file not found", result.stderr)
+        self.assertIn("Next:", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_missing_upstream_command_is_actionable_without_a_traceback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config_path = Path(tmp) / "config.json"
+            config_path.write_text(
+                json.dumps(
+                    {
+                        "server": {"host": "127.0.0.1", "port": 0},
+                        "upstreams": [
+                            {
+                                "name": "missing",
+                                "transport": "stdio",
+                                "command": "mcp-gateway-command-that-does-not-exist",
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            result = subprocess.run(
+                [sys.executable, "-m", "mcp_gateway", "--config", str(config_path)],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("startup error:", result.stderr)
+        self.assertIn("Next:", result.stderr)
         self.assertNotIn("Traceback", result.stderr)
 
 

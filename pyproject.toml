@@ -1,11 +1,13 @@
 [build-system]
-requires = ["setuptools>=61"]
+# Pinned to the latest public release verified on 2026-08-10. The build backend
+# is the only third-party package used by this project; runtime stays stdlib-only.
+requires = ["setuptools==84.0.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "mcp-gateway"
 version = "0.1.0"
-description = "A self-hostable control plane that sits in front of Model Context Protocol servers and adds authentication, policy, rate limiting, and audit logging."
+description = "A legacy MCP stdio policy proxy for custom synchronous JSON-RPC callers."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { file = "LICENSE" }

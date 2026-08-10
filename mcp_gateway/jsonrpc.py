@@ -24,13 +24,32 @@ QUOTA_EXCEEDED = -32004
 UPSTREAM_ERROR = -32010
 
 
+_NEXT_ACTION = {
+    PARSE_ERROR: "send valid UTF-8 JSON",
+    INVALID_REQUEST: "send one valid JSON-RPC 2.0 request object",
+    METHOD_NOT_FOUND: "call tools/list and retry with a listed method or namespaced tool",
+    INVALID_PARAMS: "send params as a JSON object matching the selected method",
+    INTERNAL_ERROR: "check the gateway logs and retry; report the request id if it repeats",
+    UNAUTHORIZED: "send X-API-Key or Authorization with a configured credential",
+    FORBIDDEN: "ask the operator to allow this namespaced tool for your client or role",
+    RATE_LIMITED: "wait for the configured bucket to refill, then retry",
+    QUOTA_EXCEEDED: "wait for the rolling 24-hour window or ask the operator to raise the quota",
+    UPSTREAM_ERROR: "check that the named upstream is running and healthy, then retry",
+}
+
+
 def success(msg_id, result):
     """Build a JSON-RPC success response."""
     return {"jsonrpc": JSONRPC_VERSION, "id": msg_id, "result": result}
 
 
 def error(msg_id, code, message, data=None):
-    """Build a JSON-RPC error response."""
+    """Build a JSON-RPC error response with a concrete recovery action."""
+    action = _NEXT_ACTION.get(
+        code, "check the gateway logs and retry; report the request id if it repeats"
+    )
+    if "Next:" not in message:
+        message = f"{message.rstrip('.')}. Next: {action}."
     body = {"code": code, "message": message}
     if data is not None:
         body["data"] = data

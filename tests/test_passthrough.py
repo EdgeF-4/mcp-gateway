@@ -13,6 +13,18 @@ class PassthroughTest(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertEqual(body, {"status": "ok"})
 
+    def test_unknown_endpoint_is_actionable(self):
+        with GatewayHarness(base_config()) as harness:
+            status, body = harness.get("/does-not-exist")
+            self.assertEqual(status, 404)
+            self.assertIn("Next:", body["error"])
+
+    def test_disabled_audit_endpoint_is_actionable(self):
+        with GatewayHarness(base_config()) as harness:
+            status, body = harness.get("/audit")
+            self.assertEqual(status, 404)
+            self.assertIn("Next:", body["error"])
+
     def test_initialize(self):
         with GatewayHarness(base_config()) as harness:
             status, body = harness.post_mcp(
@@ -120,7 +132,8 @@ class PassthroughTest(unittest.TestCase):
                 headers={"Origin": "https://untrusted.example"},
             )
             self.assertEqual(status, 403)
-            self.assertEqual(body, {"error": "origin not allowed"})
+            self.assertIn("origin not allowed", body["error"])
+            self.assertIn("Next:", body["error"])
 
     def test_explicitly_allowed_browser_origin_is_accepted(self):
         config = base_config()
@@ -161,7 +174,8 @@ class PassthroughTest(unittest.TestCase):
                 call_tool_payload("demo__echo", {"text": "x" * 1000})
             )
             self.assertEqual(status, 413)
-            self.assertEqual(body["error"]["message"], "request body exceeds the configured limit")
+            self.assertIn("request body exceeds the configured limit", body["error"]["message"])
+            self.assertIn("Next:", body["error"]["message"])
 
     def test_body_within_limit_is_accepted(self):
         config = base_config()

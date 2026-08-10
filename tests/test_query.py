@@ -60,13 +60,23 @@ class AuditQueryHttpTest(unittest.TestCase):
     def test_non_admin_is_forbidden(self):
         with GatewayHarness(_audit_config(self.db_path)) as harness:
             self._exercise(harness)
-            status, _ = harness.get("/audit", headers={"X-API-Key": "alice-key"})
+            status, body = harness.get("/audit", headers={"X-API-Key": "alice-key"})
             self.assertEqual(status, 403)
+            self.assertIn("Next:", body["error"])
 
     def test_unauthenticated_is_rejected(self):
         with GatewayHarness(_audit_config(self.db_path)) as harness:
-            status, _ = harness.get("/audit")
+            status, body = harness.get("/audit")
             self.assertEqual(status, 401)
+            self.assertIn("Next:", body["error"])
+
+    def test_invalid_time_filter_is_actionable(self):
+        with GatewayHarness(_audit_config(self.db_path)) as harness:
+            status, body = harness.get(
+                "/audit?since=not-a-time", headers={"X-API-Key": "ops-key"}
+            )
+            self.assertEqual(status, 400)
+            self.assertIn("Next:", body["error"])
 
     def test_filter_by_status(self):
         with GatewayHarness(_audit_config(self.db_path)) as harness:
