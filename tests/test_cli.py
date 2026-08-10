@@ -1,5 +1,6 @@
 import json
 import queue
+import socket
 import subprocess
 import sys
 import tempfile
@@ -9,18 +10,22 @@ from pathlib import Path
 
 
 class CliLifecycleTest(unittest.TestCase):
+    def _write_config(self, directory, port):
+        config_path = Path(directory) / "config.json"
+        config_path.write_text(
+            json.dumps(
+                {
+                    "server": {"host": "127.0.0.1", "port": port},
+                    "upstreams": [],
+                }
+            ),
+            encoding="utf-8",
+        )
+        return config_path
+
     def test_sigterm_stops_server_cleanly(self):
         with tempfile.TemporaryDirectory() as tmp:
-            config_path = Path(tmp) / "config.json"
-            config_path.write_text(
-                json.dumps(
-                    {
-                        "server": {"host": "127.0.0.1", "port": 0},
-                        "upstreams": [],
-                    }
-                ),
-                encoding="utf-8",
-            )
+            config_path = self._write_config(tmp, 0)
             proc = subprocess.Popen(
                 [sys.executable, "-m", "mcp_gateway", "--config", str(config_path)],
                 stdout=subprocess.PIPE,
@@ -44,6 +49,23 @@ class CliLifecycleTest(unittest.TestCase):
                 proc.stdout.close()
                 proc.stderr.close()
                 reader.join(timeout=1)
+
+    def test_bind_failure_is_actionable_without_a_traceback(self):
+        with socket.socket() as occupied:
+            occupied.bind(("127.0.0.1", 0))
+            occupied.listen()
+            port = occupied.getsockname()[1]
+            with tempfile.TemporaryDirectory() as tmp:
+                config_path = self._write_config(tmp, port)
+                result = subprocess.run(
+                    [sys.executable, "-m", "mcp_gateway", "--config", str(config_path)],
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("server error: could not listen on", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
 
 
 if __name__ == "__main__":

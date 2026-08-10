@@ -39,35 +39,44 @@ def main(argv=None):
         return 0
 
     gateway = build_gateway(config)
-    gateway.start()
-
-    httpd = GatewayHTTPServer((config.server.host, config.server.port), gateway)
-    print(
-        f"mcp-gateway {__version__} listening on "
-        f"http://{config.server.host}:{config.server.port}/mcp",
-        file=sys.stderr,
-    )
-
-    shutdown_started = threading.Event()
-
-    def _shutdown(signum, frame):
-        # BaseServer.shutdown() must run in a different thread from
-        # serve_forever(). Signal handlers run on the main thread, so calling it
-        # directly here deadlocks the process instead of stopping it.
-        if shutdown_started.is_set():
-            return
-        shutdown_started.set()
-        threading.Thread(
-            target=httpd.shutdown, name="mcp-gateway-shutdown", daemon=True
-        ).start()
-
-    signal.signal(signal.SIGINT, _shutdown)
-    signal.signal(signal.SIGTERM, _shutdown)
-
+    httpd = None
     try:
+        gateway.start()
+        try:
+            httpd = GatewayHTTPServer((config.server.host, config.server.port), gateway)
+        except OSError as exc:
+            print(
+                f"server error: could not listen on "
+                f"{config.server.host}:{config.server.port}: {exc}",
+                file=sys.stderr,
+            )
+            return 1
+        print(
+            f"mcp-gateway {__version__} listening on "
+            f"http://{config.server.host}:{config.server.port}/mcp",
+            file=sys.stderr,
+        )
+
+        shutdown_started = threading.Event()
+
+        def _shutdown(signum, frame):
+            # BaseServer.shutdown() must run in a different thread from
+            # serve_forever(). Signal handlers run on the main thread, so calling it
+            # directly here deadlocks the process instead of stopping it.
+            if shutdown_started.is_set():
+                return
+            shutdown_started.set()
+            threading.Thread(
+                target=httpd.shutdown, name="mcp-gateway-shutdown", daemon=True
+            ).start()
+
+        signal.signal(signal.SIGINT, _shutdown)
+        signal.signal(signal.SIGTERM, _shutdown)
+
         httpd.serve_forever()
     finally:
-        httpd.server_close()
+        if httpd is not None:
+            httpd.server_close()
         gateway.stop()
     return 0
 
