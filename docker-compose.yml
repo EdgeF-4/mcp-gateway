@@ -6,9 +6,9 @@ services:
       - "127.0.0.1:8080:8080"
     volumes:
       # Your local configuration, mounted read-only.
-      - ./config.json:/app/config.json:ro
+      - ./config.json:/home/nonroot/config.json:ro
       # Persist the audit database across restarts.
-      - gateway-data:/app/data
+      - gateway-data:/home/nonroot/data
     restart: unless-stopped
 
 volumes:

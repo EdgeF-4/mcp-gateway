@@ -105,10 +105,12 @@ upstream call it accompanies.
 
 ## Container layout
 
-The Docker image is built on `python:3.12-slim`, copies the package, and runs as
-an unprivileged user. There is nothing to install because the runtime has no
-third-party dependencies. The configuration is mounted read-only at
-`/app/config.json` and the audit database lives in a writable volume at
-`/app/data`. The process binds the host and port from the configuration, so a
-container deployment sets `server.host` to `0.0.0.0`. Compose publishes the port
-on host loopback only; remote access should go through a TLS reverse proxy.
+The Docker image is built on a digest-pinned Wolfi Python runtime with no shell
+or package manager. It copies the package and runs as the base image's
+unprivileged UID 65532. There is nothing to install because the application has
+no third-party runtime dependencies. The configuration is mounted read-only at
+`/home/nonroot/config.json` and the audit database lives in a writable volume
+at `/home/nonroot/data`. The process binds the host and port from the
+configuration, so a container deployment sets `server.host` to `0.0.0.0`.
+Compose publishes the port on host loopback only; remote access should go
+through a TLS reverse proxy.

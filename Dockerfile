@@ -1,21 +1,18 @@
-# The runtime has no third-party dependencies, so there is nothing to install.
-# The image just carries the package and runs it as an unprivileged user.
-# The digest was resolved and rebuilt on 2026-08-10. Pinning it makes the
-# reviewed container input reproducible instead of silently following a tag.
-FROM python:3.12-slim@sha256:229a2c5bfa27522db7815ea81f9bed70af17ccb9de9fc7ad142b1877b5830d36
+# The runtime has no third-party dependencies, package manager, or shell.
+# This zero-finding Wolfi Python image was resolved and scanned on 2026-08-12.
+# Its digest makes the reviewed input reproducible instead of following a tag.
+FROM cgr.dev/chainguard/python@sha256:b9d4f6018fddd3261e8552679e7827f495585873869554823796df6e59aefc1d
 
-WORKDIR /app
+# The base image's non-root home is writable, including the relative data/
+# directory that the gateway creates for its SQLite audit store.
+WORKDIR /home/nonroot
 
-COPY pyproject.toml README.md LICENSE ./
-COPY mcp_gateway ./mcp_gateway
+COPY --chown=65532:65532 pyproject.toml README.md LICENSE ./
+COPY --chown=65532:65532 mcp_gateway ./mcp_gateway
 
-# Run as a non-root user and give it a writable directory for the audit store.
-RUN useradd --create-home --uid 10001 gateway \
-    && mkdir -p /app/data \
-    && chown -R gateway:gateway /app
-USER gateway
+USER 65532:65532
 
 EXPOSE 8080
 
-# Mount your configuration at /app/config.json (read-only is fine).
-ENTRYPOINT ["python", "-m", "mcp_gateway", "--config", "/app/config.json"]
+# Mount your configuration at /home/nonroot/config.json (read-only is fine).
+ENTRYPOINT ["/usr/bin/python", "-m", "mcp_gateway", "--config", "/home/nonroot/config.json"]

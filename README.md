@@ -407,8 +407,9 @@ python3 -m unittest discover -s tests -t .
 
 Runtime dependencies are deliberately empty. `setuptools==84.0.0` is the only
 third-party build input and is pinned to the latest public release checked on
-2026-08-10. The optional container pins the reviewed `python:3.12-slim` digest
-instead of following a moving tag. Nothing is intentionally held back.
+2026-08-12. The optional container pins a reviewed Wolfi Python 3.14 image by
+digest instead of following a moving tag. That final image has no package
+manager or shell and runs as UID 65532. Nothing is intentionally held back.
 
 Verify the package state with:
 
@@ -416,11 +417,17 @@ Verify the package state with:
 pip-audit .
 python3 -m pip index versions setuptools --disable-pip-version-check
 docker build -t mcp-gateway:local .
+docker save --output /tmp/mcp-gateway-image.tar mcp-gateway:local
+docker run --rm \
+  --mount type=bind,src=/tmp/mcp-gateway-image.tar,dst=/scan/image.tar,readonly \
+  aquasec/trivy@sha256:7cced7cae583819fc7806d4cbc0dbbc7cad18b99f7d3e235192e6da8c091045c \
+  image --input /scan/image.tar --scanners vuln \
+  --severity UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL --exit-code 1 --no-progress
 ```
 
-`pip-audit` is a review tool, not a runtime dependency. A successful image
-build does not prove the container operating system is free of known CVEs. Run
-an image scanner in the owner review environment before publishing an image.
+`pip-audit` and the image scanner are review tools, not runtime dependencies.
+The scanner command checks every reported severity and fails if it finds one.
+Re-resolve and re-scan both pinned image digests during each dependency review.
 
 ## Project layout
 
