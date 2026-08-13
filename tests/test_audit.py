@@ -5,6 +5,7 @@ import unittest
 from tests.helpers import REPO_ROOT  # noqa: F401
 
 from mcp_gateway.audit import AuditLog
+from mcp_gateway.errors import AuditError
 from mcp_gateway.identity import ClientIdentity
 from mcp_gateway.redaction import PLACEHOLDER, Redactor
 
@@ -83,6 +84,39 @@ class AuditLogTest(unittest.TestCase):
     def test_is_admin(self):
         self.assertTrue(self.audit.is_admin(ClientIdentity("x", ("user", "admin"))))
         self.assertFalse(self.audit.is_admin(ClientIdentity("y", ("user",))))
+
+    def test_closed_store_read_is_actionable(self):
+        self.audit.close()
+
+        with self.assertRaises(AuditError) as caught:
+            self.audit.query()
+
+        self.assertIn("audit store read failed", str(caught.exception))
+        self.assertIn("Next:", str(caught.exception))
+
+    def test_closed_store_write_is_actionable_and_warns_about_replay(self):
+        self.audit.close()
+
+        with self.assertRaises(AuditError) as caught:
+            self.audit.record("alice", "demo", "echo", {}, "ok", 1, None)
+
+        self.assertIn("audit store write failed", str(caught.exception))
+        self.assertIn("may already have run", str(caught.exception))
+        self.assertIn("Next:", str(caught.exception))
+
+    def test_corrupt_or_non_database_startup_is_actionable(self):
+        with self.assertRaises(AuditError) as caught:
+            AuditLog("/dev/null", redactor=Redactor(enabled=True))
+
+        self.assertIn("could not be initialised", str(caught.exception))
+        self.assertIn("Next:", str(caught.exception))
+
+    def test_invalid_database_path_value_is_actionable(self):
+        with self.assertRaises(AuditError) as caught:
+            AuditLog("bad\u0000path", redactor=Redactor(enabled=True))
+
+        self.assertIn("could not be initialised", str(caught.exception))
+        self.assertIn("Next:", str(caught.exception))
 
 
 if __name__ == "__main__":

@@ -145,6 +145,27 @@ class OAuth2VerifierTest(unittest.TestCase):
         self.assertIsNone(err)
         self.assertEqual(identity.roles, ("admin",))
 
+    def test_non_object_header_is_rejected_without_an_exception(self):
+        def segment(value):
+            return (
+                base64.urlsafe_b64encode(json.dumps(value).encode("utf-8"))
+                .rstrip(b"=")
+                .decode("ascii")
+            )
+
+        token = segment([]) + "." + segment({"sub": "carol"}) + "."
+        identity, err = self.verifier.verify(token)
+
+        self.assertIsNone(identity)
+        self.assertEqual(err, "malformed token")
+
+    def test_invalid_numeric_date_claims_are_rejected_without_an_exception(self):
+        for claim, value in (("exp", "tomorrow"), ("nbf", float("nan"))):
+            with self.subTest(claim=claim):
+                identity, err = self.verifier.verify(self._token(**{claim: value}))
+                self.assertIsNone(identity)
+                self.assertIn(claim, err)
+
 
 class OAuth2Rs256Test(unittest.TestCase):
     def setUp(self):
@@ -272,6 +293,36 @@ class JwksKeyStoreTest(unittest.TestCase):
         now[0] += 100  # force a refresh attempt that will fail
         self.assertIsNotNone(store.get("k1"))
 
+    def test_non_object_document_reports_an_actionable_failure(self):
+        store = JwksKeyStore(lambda: [{"not": "a JWKS object"}], clock=_clock)
+        verifier = OAuth2Verifier(
+            algorithm="RS256", key_store=store, leeway_seconds=0, clock=_clock
+        )
+        token = sign_jwt_rs256({"sub": "carol", "exp": FIXED_NOW + 100})
+
+        identity, err = verifier.verify(token)
+
+        self.assertIsNone(identity)
+        self.assertIn("key set", err)
+        self.assertIn("JWKS path or URL", err)
+        self.assertIn("Next:", err)
+
+    def test_initial_fetch_failure_reports_an_actionable_failure(self):
+        def unavailable():
+            raise OSError("issuer unreachable")
+
+        store = JwksKeyStore(unavailable, clock=_clock)
+        verifier = OAuth2Verifier(
+            algorithm="RS256", key_store=store, leeway_seconds=0, clock=_clock
+        )
+        token = sign_jwt_rs256({"sub": "carol", "exp": FIXED_NOW + 100})
+
+        identity, err = verifier.verify(token)
+
+        self.assertIsNone(identity)
+        self.assertIn("key set", err)
+        self.assertIn("Next:", err)
+
 
 def _api_key_config(raw_key="alice-key", client_id="alice", roles=("user",)):
     config = base_config()
@@ -395,6 +446,29 @@ class HttpAuthTest(unittest.TestCase):
                 self.assertEqual(bad_status, 401)
         finally:
             os.unlink(jwks_path)
+
+    def test_unavailable_jwks_is_an_actionable_http_error(self):
+        config = base_config()
+        config["auth"] = {
+            "enabled": True,
+            "api_keys": [],
+            "oauth2": {
+                "enabled": True,
+                "algorithm": "RS256",
+                "jwks_path": "/path/that/does/not/exist/mcp-gateway-jwks.json",
+            },
+        }
+        token = sign_jwt_rs256({"sub": "erin", "exp": __import__("time").time() + 300})
+
+        with GatewayHarness(config) as harness:
+            status, body = harness.post_mcp(
+                {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+                headers={"Authorization": f"Bearer {token}"},
+            )
+
+        self.assertEqual(status, 401)
+        self.assertIn("JWKS path or URL", body["error"]["message"])
+        self.assertIn("Next:", body["error"]["message"])
 
 
 if __name__ == "__main__":

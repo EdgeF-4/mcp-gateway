@@ -20,13 +20,17 @@ OWNER="EdgeF-4"
 REPO="mcp-gateway"
 BRANCH="main"
 DESCRIPTION="A self-hostable control plane that adds auth, policy, rate limiting, and audit logging in front of Model Context Protocol servers."
-TOKEN_FILE="${HOME}/.config/gh_push_token"
 
 die() {
   echo "publish: $1" >&2
   echo "Next: $2" >&2
   exit 1
 }
+
+[ -n "${HOME:-}" ] || die \
+  "HOME is not set, so the token file cannot be located" \
+  "set HOME to the account that owns .config/gh_push_token, then rerun scripts/publish.sh"
+TOKEN_FILE="${HOME}/.config/gh_push_token"
 
 command -v curl >/dev/null 2>&1 || die \
   "curl is required" \
@@ -37,6 +41,9 @@ command -v git >/dev/null 2>&1 || die \
 [ -f "${TOKEN_FILE}" ] || die \
   "token file not found at ${TOKEN_FILE}" \
   "create the owner-managed token file with mode 600, then rerun scripts/publish.sh"
+[ -r "${TOKEN_FILE}" ] || die \
+  "token file is not readable at ${TOKEN_FILE}" \
+  "grant only the owner read access to the token file, keep mode 600, then rerun scripts/publish.sh"
 
 # Run from the repository root regardless of where the script is called from.
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -49,7 +56,11 @@ git rev-parse --verify "${BRANCH}" >/dev/null 2>&1 || die \
   "create or restore branch '${BRANCH}', verify it with 'git branch --list ${BRANCH}', then rerun scripts/publish.sh"
 
 # Read the token into a local variable. It is never printed.
-TOKEN="$(cat "${TOKEN_FILE}")"
+if ! TOKEN="$(<"${TOKEN_FILE}")"; then
+  die \
+    "token file could not be read at ${TOKEN_FILE}" \
+    "restore owner read access, keep mode 600, then rerun scripts/publish.sh"
+fi
 [ -n "${TOKEN}" ] || die \
   "token file is empty" \
   "write the owner-managed token to ${TOKEN_FILE}, keep mode 600, then rerun scripts/publish.sh"

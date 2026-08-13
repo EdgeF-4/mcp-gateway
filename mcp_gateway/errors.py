@@ -9,6 +9,10 @@ class ConfigError(GatewayError):
     """Raised when a configuration file is missing or malformed."""
 
 
+class AuditError(GatewayError):
+    """Raised when the configured audit store cannot be read or written."""
+
+
 class UpstreamError(GatewayError):
     """Raised when an upstream MCP server fails, times out, or returns an error.
 

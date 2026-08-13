@@ -96,6 +96,33 @@ class AuditQueryHttpTest(unittest.TestCase):
             )
             self.assertTrue(all(event["tool"] == "echo" for event in body["events"]))
 
+    def test_runtime_audit_read_failure_is_an_actionable_http_error(self):
+        with GatewayHarness(_audit_config(self.db_path)) as harness:
+            harness.gateway.audit.close()
+            status, body = harness.get("/audit", headers={"X-API-Key": "ops-key"})
+
+        self.assertEqual(status, 503)
+        self.assertIn("audit store read failed", body["error"])
+        self.assertIn("Next:", body["error"])
+
+    def test_runtime_audit_write_failure_stays_inside_jsonrpc_boundary(self):
+        with GatewayHarness(_audit_config(self.db_path)) as harness:
+            harness.post_mcp(
+                {"jsonrpc": "2.0", "id": 0, "method": "tools/list"},
+                headers={"X-API-Key": "alice-key"},
+            )
+            harness.gateway.audit.close()
+            status, body = harness.post_mcp(
+                call_tool_payload("demo__echo", {"text": "may-run"}),
+                headers={"X-API-Key": "alice-key"},
+            )
+
+        self.assertEqual(status, 200)
+        self.assertEqual(body["error"]["code"], -32603)
+        self.assertIn("audit store write failed", body["error"]["message"])
+        self.assertIn("may already have run", body["error"]["message"])
+        self.assertIn("Next:", body["error"]["message"])
+
 
 if __name__ == "__main__":
     unittest.main()

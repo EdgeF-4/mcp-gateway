@@ -23,6 +23,7 @@ import base64
 import hashlib
 import hmac
 import json
+import math
 import os
 import threading
 import time
@@ -143,6 +144,8 @@ def _jwk_to_rsa_public(jwk):
     """Extract an RSA public ``(n, e)`` pair from a JWK."""
     n = int.from_bytes(_b64url_decode(jwk["n"]), "big")
     e = int.from_bytes(_b64url_decode(jwk["e"]), "big")
+    if n <= 0 or e <= 0:
+        raise ValueError("RSA modulus and exponent must be positive")
     return n, e
 
 
@@ -163,6 +166,7 @@ class JwksKeyStore:
         self._clock = clock
         self._keys = {}
         self._fetched_at = 0.0
+        self._last_error = None
         self._lock = threading.Lock()
 
     def get(self, kid):
@@ -177,6 +181,12 @@ class JwksKeyStore:
                 key = self._select(kid)
             return key
 
+    @property
+    def last_error(self):
+        """Return an actionable loader failure, or None after a healthy refresh."""
+        with self._lock:
+            return self._last_error
+
     def _select(self, kid):
         if kid is not None:
             return self._keys.get(kid)
@@ -190,19 +200,37 @@ class JwksKeyStore:
             document = self._loader()
         except Exception:
             # Record the attempt so a persistent failure does not busy-loop.
+            self._last_error = self._jwks_error()
+            self._fetched_at = self._clock()
+            return
+        if not isinstance(document, dict) or not isinstance(document.get("keys"), list):
+            self._last_error = self._jwks_error()
             self._fetched_at = self._clock()
             return
         keys = {}
-        for jwk in (document or {}).get("keys", []):
+        for jwk in document["keys"]:
+            if not isinstance(jwk, dict):
+                continue
             if jwk.get("kty") != "RSA":
                 continue
             try:
                 keys[jwk.get("kid")] = _jwk_to_rsa_public(jwk)
-            except (KeyError, ValueError, TypeError):
+            except (KeyError, ValueError, TypeError, UnicodeError):
                 continue
         if keys:
             self._keys = keys
+            self._last_error = None
+        else:
+            self._last_error = self._jwks_error()
         self._fetched_at = self._clock()
+
+    @staticmethod
+    def _jwks_error():
+        return (
+            "authentication key set could not be loaded or parsed. Next: ask the operator "
+            "to verify the configured JWKS path or URL, publish at least one usable RS256 "
+            "key, then retry"
+        )
 
 
 def _file_jwks_loader(path):
@@ -238,7 +266,10 @@ class OAuth2Verifier:
         self._clock = clock
 
     def verify(self, token):
-        parts = token.split(".")
+        try:
+            parts = token.split(".")
+        except (AttributeError, TypeError):
+            return None, "malformed token"
         if len(parts) != 3:
             return None, "malformed token"
         header_segment, payload_segment, signature_segment = parts
@@ -246,7 +277,9 @@ class OAuth2Verifier:
             header = json.loads(_b64url_decode(header_segment))
             payload = json.loads(_b64url_decode(payload_segment))
             signature = _b64url_decode(signature_segment)
-        except (ValueError, json.JSONDecodeError):
+        except (TypeError, ValueError, UnicodeError, json.JSONDecodeError):
+            return None, "malformed token"
+        if not isinstance(header, dict) or not isinstance(payload, dict):
             return None, "malformed token"
 
         # Pin the algorithm. This rejects the alg=none downgrade and the
@@ -255,17 +288,31 @@ class OAuth2Verifier:
         if header.get("alg") != self._algorithm:
             return None, "unsupported token algorithm"
 
-        signing_input = (header_segment + "." + payload_segment).encode("ascii")
-        if not self._signature_ok(header, signing_input, signature):
-            return None, "bad token signature"
+        try:
+            signing_input = (header_segment + "." + payload_segment).encode("ascii")
+        except UnicodeEncodeError:
+            return None, "malformed token"
+        signature_ok, signature_error = self._signature_status(
+            header, signing_input, signature
+        )
+        if not signature_ok:
+            return None, signature_error or "bad token signature"
 
         now = self._clock()
         exp = payload.get("exp")
-        if exp is not None and now > float(exp) + self._leeway:
-            return None, "token expired"
+        if exp is not None:
+            exp_value = _numeric_date(exp)
+            if exp_value is None:
+                return None, "token has an invalid 'exp' claim"
+            if now > exp_value + self._leeway:
+                return None, "token expired"
         nbf = payload.get("nbf")
-        if nbf is not None and now < float(nbf) - self._leeway:
-            return None, "token not yet valid"
+        if nbf is not None:
+            nbf_value = _numeric_date(nbf)
+            if nbf_value is None:
+                return None, "token has an invalid 'nbf' claim"
+            if now < nbf_value - self._leeway:
+                return None, "token not yet valid"
 
         if self._issuer is not None and payload.get("iss") != self._issuer:
             return None, "issuer mismatch"
@@ -286,18 +333,21 @@ class OAuth2Verifier:
 
         return ClientIdentity(str(client_id), tuple(str(r) for r in roles), "oauth2"), None
 
-    def _signature_ok(self, header, signing_input, signature):
+    def _signature_status(self, header, signing_input, signature):
         if self._algorithm == "HS256":
             expected = hmac.new(
                 self._secret.encode("utf-8"), signing_input, hashlib.sha256
             ).digest()
-            return hmac.compare_digest(expected, signature)
+            return hmac.compare_digest(expected, signature), None
         # RS256: resolve the public key by kid from the JWKS store.
         key = self._key_store.get(header.get("kid"))
         if key is None:
-            return False
+            return False, self._key_store.last_error
         modulus, exponent = key
-        return rsa_pkcs1_v15_sha256_verify(modulus, exponent, signature, signing_input)
+        return (
+            rsa_pkcs1_v15_sha256_verify(modulus, exponent, signature, signing_input),
+            None,
+        )
 
 
 def _audience_matches(claim, expected):
@@ -306,6 +356,17 @@ def _audience_matches(claim, expected):
     if isinstance(claim, list):
         return expected in claim
     return claim == expected
+
+
+def _numeric_date(value):
+    """Parse a JWT NumericDate without accepting booleans, NaN, or infinity."""
+    if isinstance(value, bool):
+        return None
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return parsed if math.isfinite(parsed) else None
 
 
 def build_jwks_key_store(cfg, clock=time.time):

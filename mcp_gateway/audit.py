@@ -18,6 +18,8 @@ import threading
 import time
 from datetime import datetime, timezone
 
+from .errors import AuditError
+
 MAX_QUERY_LIMIT = 1000
 
 _FILTER_COLUMNS = {
@@ -54,14 +56,28 @@ class AuditLog:
         self._clock = clock
         self._lock = threading.Lock()
 
-        if database_path != ":memory:":
-            parent = os.path.dirname(os.path.abspath(database_path))
-            os.makedirs(parent, exist_ok=True)
-        self._conn = sqlite3.connect(database_path, check_same_thread=False)
-        self._conn.row_factory = sqlite3.Row
-        with self._lock:
-            self._conn.executescript(_SCHEMA)
-            self._conn.commit()
+        self._conn = None
+        try:
+            if database_path != ":memory:":
+                parent = os.path.dirname(os.path.abspath(database_path))
+                os.makedirs(parent, exist_ok=True)
+            self._conn = sqlite3.connect(database_path, check_same_thread=False)
+            self._conn.row_factory = sqlite3.Row
+            with self._lock:
+                self._conn.executescript(_SCHEMA)
+                self._conn.commit()
+        except (OSError, ValueError, sqlite3.Error) as exc:
+            if self._conn is not None:
+                try:
+                    self._conn.close()
+                except sqlite3.Error:
+                    pass
+            self._conn = None
+            raise AuditError(
+                f"audit store could not be initialised: {exc}. Next: verify the audit "
+                "database directory and audit.database_path point to a writable SQLite "
+                "file, repair or move aside a corrupt database, then restart the gateway"
+            ) from None
 
     def record(self, client_id, server, tool, arguments, status, latency_ms, error):
         redacted_args = self._redactor.redact(arguments)
@@ -73,14 +89,23 @@ class AuditLog:
 
         now = self._clock()
         ts = datetime.fromtimestamp(now, timezone.utc).isoformat()
-        with self._lock:
-            self._conn.execute(
-                "INSERT INTO audit_events "
-                "(ts, ts_epoch, client_id, server, tool, status, latency_ms, error, arguments) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (ts, now, client_id, server, tool, status, latency_ms, error_text, args_text),
-            )
-            self._conn.commit()
+        try:
+            with self._lock:
+                if self._conn is None:
+                    raise sqlite3.ProgrammingError("the audit store is closed")
+                self._conn.execute(
+                    "INSERT INTO audit_events "
+                    "(ts, ts_epoch, client_id, server, tool, status, latency_ms, error, arguments) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (ts, now, client_id, server, tool, status, latency_ms, error_text, args_text),
+                )
+                self._conn.commit()
+        except sqlite3.Error as exc:
+            raise AuditError(
+                f"audit store write failed: {exc}. Next: stop new requests, verify the "
+                "database is writable and healthy, then restart the gateway before "
+                "retrying; the upstream tool may already have run"
+            ) from None
 
     def query(self, filters=None, limit=100):
         filters = filters or {}
@@ -106,16 +131,33 @@ class AuditLog:
         )
         params.append(limit)
 
-        with self._lock:
-            rows = self._conn.execute(sql, params).fetchall()
+        try:
+            with self._lock:
+                if self._conn is None:
+                    raise sqlite3.ProgrammingError("the audit store is closed")
+                rows = self._conn.execute(sql, params).fetchall()
+        except sqlite3.Error as exc:
+            raise AuditError(
+                f"audit store read failed: {exc}. Next: verify the database is readable "
+                "and healthy, then restart the gateway and retry the audit query"
+            ) from None
         return [_row_to_event(row) for row in rows]
 
     def is_admin(self, identity):
         return any(role in self._admin_roles for role in identity.roles)
 
     def close(self):
-        with self._lock:
-            self._conn.close()
+        try:
+            with self._lock:
+                if self._conn is None:
+                    return
+                self._conn.close()
+                self._conn = None
+        except sqlite3.Error as exc:
+            raise AuditError(
+                f"audit store close failed: {exc}. Next: check storage health and preserve "
+                "the database before restarting the gateway"
+            ) from None
 
 
 def _as_epoch(value, field):

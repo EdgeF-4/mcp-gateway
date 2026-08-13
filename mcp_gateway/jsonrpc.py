@@ -29,7 +29,10 @@ _NEXT_ACTION = {
     INVALID_REQUEST: "send one valid JSON-RPC 2.0 request object",
     METHOD_NOT_FOUND: "call tools/list and retry with a listed method or namespaced tool",
     INVALID_PARAMS: "send params as a JSON object matching the selected method",
-    INTERNAL_ERROR: "check the gateway logs and retry; report the request id if it repeats",
+    INTERNAL_ERROR: (
+        "retry once; if it repeats, ask the operator to run the full test suite and inspect "
+        "gateway health"
+    ),
     UNAUTHORIZED: "send X-API-Key or Authorization with a configured credential",
     FORBIDDEN: "ask the operator to allow this namespaced tool for your client or role",
     RATE_LIMITED: "wait for the configured bucket to refill, then retry",
@@ -46,7 +49,8 @@ def success(msg_id, result):
 def error(msg_id, code, message, data=None):
     """Build a JSON-RPC error response with a concrete recovery action."""
     action = _NEXT_ACTION.get(
-        code, "check the gateway logs and retry; report the request id if it repeats"
+        code,
+        "retry once; if it repeats, ask the operator to run the full test suite and inspect gateway health",
     )
     if "Next:" not in message:
         message = f"{message.rstrip('.')}. Next: {action}."

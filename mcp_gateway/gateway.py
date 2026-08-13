@@ -147,8 +147,19 @@ class Gateway:
             reply = jsonrpc.success(msg_id, {"tools": tools})
             return None if is_notification else reply
         if method == "tools/call":
+            arguments = params.get("arguments")
+            if arguments is None:
+                arguments = {}
+            if not isinstance(arguments, dict):
+                if is_notification:
+                    return None
+                return jsonrpc.error(
+                    msg_id,
+                    jsonrpc.INVALID_PARAMS,
+                    "tools/call arguments must be an object",
+                )
             reply = self._call_tool(
-                msg_id, identity, params.get("name"), params.get("arguments") or {}
+                msg_id, identity, params.get("name"), arguments
             )
             return None if is_notification else reply
         if is_notification:

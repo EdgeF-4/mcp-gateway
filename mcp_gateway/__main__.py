@@ -7,7 +7,7 @@ import threading
 
 from .app import build_gateway
 from .config import load_config
-from .errors import ConfigError, UpstreamError
+from .errors import AuditError, ConfigError, UpstreamError
 from .server import GatewayHTTPServer
 from .version import __version__
 
@@ -74,15 +74,21 @@ def main(argv=None):
 
     try:
         gateway = build_gateway(config)
-    except (ConfigError, OSError) as exc:
+    except (AuditError, ConfigError, OSError) as exc:
+        detail = str(exc)
+        if "Next:" not in detail:
+            detail = (
+                f"{detail}. Next: verify the audit database directory and authentication "
+                "inputs are readable and writable as required, then rerun --check-config "
+                "and start again"
+            )
         print(
-            f"startup error: could not initialise the configured control plane: {exc}. "
-            "Next: verify the audit database directory and authentication inputs are "
-            "readable and writable as required, then rerun --check-config and start again.",
+            f"startup error: could not initialise the configured control plane: {detail}.",
             file=sys.stderr,
         )
         return 1
     httpd = None
+    shutdown_failed = False
     try:
         try:
             gateway.start()
@@ -125,12 +131,38 @@ def main(argv=None):
             file=sys.stderr,
         )
 
-        httpd.serve_forever()
+        try:
+            httpd.serve_forever()
+        except OSError as exc:
+            print(
+                f"server error: request loop stopped: {exc}. Next: verify the listening "
+                "interface and host networking, then restart the gateway.",
+                file=sys.stderr,
+            )
+            return 1
     finally:
         if httpd is not None:
-            httpd.server_close()
-        gateway.stop()
-    return 0
+            try:
+                httpd.server_close()
+            except OSError as exc:
+                shutdown_failed = True
+                print(
+                    f"shutdown error: could not close the HTTP listener: {exc}. Next: "
+                    "verify host networking released the listening socket before restarting.",
+                    file=sys.stderr,
+                )
+        try:
+            gateway.stop()
+        except (AuditError, OSError, UpstreamError) as exc:
+            shutdown_failed = True
+            detail = str(exc)
+            if "Next:" not in detail:
+                detail = (
+                    f"{detail}. Next: preserve the audit database, inspect the upstream "
+                    "processes and storage health, then restart the gateway"
+                )
+            print(f"shutdown error: {detail}.", file=sys.stderr)
+    return 1 if shutdown_failed else 0
 
 
 if __name__ == "__main__":

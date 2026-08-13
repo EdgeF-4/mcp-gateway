@@ -51,6 +51,14 @@ def _ok(msg_id, result):
 
 
 def _err(msg_id, code, message):
+    if "Next:" not in message:
+        if code == -32602:
+            action = "send arguments as an object matching the selected tool schema"
+        elif code == -32601:
+            action = "call tools/list and retry with a listed method or tool"
+        else:
+            action = "correct the request or stub configuration, then retry"
+        message = f"{message.rstrip('.')}. Next: {action}."
     return {"jsonrpc": "2.0", "id": msg_id, "error": {"code": code, "message": message}}
 
 
@@ -77,9 +85,13 @@ def _call_tool(msg_id, name, args):
 
 
 def handle(message):
+    if not isinstance(message, dict):
+        return _err(None, -32600, "request must be a JSON-RPC object")
     method = message.get("method")
     msg_id = message.get("id")
     params = message.get("params") or {}
+    if not isinstance(params, dict):
+        return _err(msg_id, -32602, "params must be an object")
 
     if method == "initialize":
         return _ok(
@@ -98,24 +110,56 @@ def handle(message):
     if method == "tools/list":
         return _ok(msg_id, {"tools": TOOLS})
     if method == "tools/call":
-        return _call_tool(msg_id, params.get("name"), params.get("arguments") or {})
+        arguments = params.get("arguments") or {}
+        if not isinstance(arguments, dict):
+            return _err(msg_id, -32602, "tools/call arguments must be an object")
+        return _call_tool(msg_id, params.get("name"), arguments)
     return _err(msg_id, -32601, f"method not found: {method}")
 
 
 def main():
-    for line in sys.stdin:
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            message = json.loads(line)
-        except ValueError:
-            continue
-        reply = handle(message)
-        if reply is not None:
-            sys.stdout.write(json.dumps(reply) + "\n")
-            sys.stdout.flush()
+    try:
+        for line in sys.stdin:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                message = json.loads(line)
+            except ValueError:
+                print(
+                    "stub input error: invalid JSON. Next: send one newline-delimited "
+                    "JSON-RPC 2.0 object, then retry.",
+                    file=sys.stderr,
+                )
+                continue
+            try:
+                reply = handle(message)
+            except Exception:
+                reply = _err(
+                    message.get("id") if isinstance(message, dict) else None,
+                    -32603,
+                    "stub could not complete the request",
+                )
+            if reply is not None:
+                try:
+                    sys.stdout.write(json.dumps(reply) + "\n")
+                    sys.stdout.flush()
+                except (BrokenPipeError, OSError):
+                    print(
+                        "stub output error: stdout closed. Next: restart the caller and stub, "
+                        "then retry.",
+                        file=sys.stderr,
+                    )
+                    return 1
+    except (OSError, UnicodeError):
+        print(
+            "stub input error: stdin could not be read. Next: restart the caller and stub, "
+            "then retry.",
+            file=sys.stderr,
+        )
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

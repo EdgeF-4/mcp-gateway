@@ -56,6 +56,15 @@ class OperatorErrorTest(unittest.TestCase):
         self.assertIn("Next:", result.stdout)
         self.assertIn("rerun scripts/publish.sh", result.stdout)
 
+    def test_publish_missing_home_is_actionable(self) -> None:
+        result = run("/bin/bash", "scripts/publish.sh", env={"PATH": "/usr/bin:/bin"})
+
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn("unbound variable", result.stdout)
+        self.assertIn("HOME is not set", result.stdout)
+        self.assertIn("Next:", result.stdout)
+        self.assertIn("rerun scripts/publish.sh", result.stdout)
+
     def test_publish_missing_token_is_actionable(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             environment = {"HOME": directory, "PATH": "/usr/bin:/bin"}
@@ -99,3 +108,73 @@ class OperatorErrorTest(unittest.TestCase):
         self.assertIn("could not initialise the configured control plane", result.stdout)
         self.assertIn("Next:", result.stdout)
         self.assertIn("audit database directory", result.stdout)
+
+    def test_sqlite_initialisation_failure_is_actionable(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            config_path = Path(directory) / "config.json"
+            config_path.write_text(
+                json.dumps(
+                    {
+                        "server": {"host": "127.0.0.1", "port": 0},
+                        "upstreams": [],
+                        "audit": {
+                            "enabled": True,
+                            "database_path": "/dev/null",
+                            "redact": True,
+                            "admin_roles": [],
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            result = run(sys.executable, "-m", "mcp_gateway", "--config", str(config_path))
+
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn("Traceback", result.stdout)
+        self.assertIn("audit store could not be initialised", result.stdout)
+        self.assertIn("Next:", result.stdout)
+
+    def test_invalid_upstream_process_value_is_actionable(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            config_path = Path(directory) / "config.json"
+            config_path.write_text(
+                json.dumps(
+                    {
+                        "server": {"host": "127.0.0.1", "port": 0},
+                        "upstreams": [
+                            {
+                                "name": "invalid",
+                                "transport": "stdio",
+                                "command": "bad\u0000command",
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            result = run(sys.executable, "-m", "mcp_gateway", "--config", str(config_path))
+
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn("Traceback", result.stdout)
+        self.assertIn("could not start", result.stdout)
+        self.assertIn("Next:", result.stdout)
+
+    def test_bundled_stub_malformed_input_is_actionable(self) -> None:
+        result = subprocess.run(
+            [sys.executable, "-m", "mcp_gateway.stub_server"],
+            cwd=ROOT,
+            input="not-json\n[]\n",
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+
+        self.assertEqual(result.returncode, 0)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertIn("invalid JSON", result.stderr)
+        self.assertIn("Next:", result.stderr)
+        response = json.loads(result.stdout)
+        self.assertEqual(response["error"]["code"], -32600)
+        self.assertIn("Next:", response["error"]["message"])

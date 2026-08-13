@@ -58,16 +58,23 @@ class StdioUpstream:
             return
         env = dict(os.environ)
         env.update(self.config.env or {})
-        self._proc = subprocess.Popen(
-            [self.config.command, *self.config.args],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            env=env,
-            cwd=self.config.cwd,
-            text=True,
-            bufsize=1,
-        )
+        try:
+            self._proc = subprocess.Popen(
+                [self.config.command, *self.config.args],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                env=env,
+                cwd=self.config.cwd,
+                text=True,
+                bufsize=1,
+            )
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            raise UpstreamError(
+                f"upstream '{self.name}' could not start: {exc}. Next: verify its command, "
+                "arguments, environment and working directory, then rerun --check-config "
+                "and restart the gateway"
+            ) from None
         self._reader = threading.Thread(
             target=self._reader_loop, name=f"upstream-{self.name}", daemon=True
         )
@@ -81,12 +88,14 @@ class StdioUpstream:
                 "clientInfo": {"name": "mcp-gateway", "version": __version__},
             },
         )
+        self._require_object(result, "initialize result")
         negotiated = result.get("protocolVersion")
         if negotiated != PROTOCOL_VERSION:
             self.stop()
             raise UpstreamError(
                 f"upstream '{self.name}' selected unsupported protocol version "
-                f"'{negotiated}' (expected '{PROTOCOL_VERSION}')"
+                f"'{negotiated}' (expected '{PROTOCOL_VERSION}'). Next: configure the "
+                f"upstream for MCP {PROTOCOL_VERSION} or disable it, then restart the gateway"
             )
         self.server_info = result.get("serverInfo")
         self.capabilities = result.get("capabilities")
@@ -131,25 +140,40 @@ class StdioUpstream:
         while True:
             params = {"cursor": cursor} if cursor is not None else {}
             result = self._request("tools/list", params)
+            self._require_object(result, "tools/list result")
             page = result.get("tools", [])
-            if isinstance(page, list):
-                tools.extend(page)
+            if not isinstance(page, list):
+                raise self._protocol_error("tools/list field 'tools' is not a list")
+            for index, tool in enumerate(page):
+                if not isinstance(tool, dict) or not isinstance(tool.get("name"), str):
+                    raise self._protocol_error(
+                        f"tools/list item {index} is not a tool object with a string name"
+                    )
+            tools.extend(page)
             cursor = result.get("nextCursor")
             if cursor is None:
                 return tools
             if not isinstance(cursor, str) or not cursor or cursor in seen_cursors:
-                raise UpstreamError(
-                    f"upstream '{self.name}' returned an invalid tools/list cursor"
-                )
+                raise self._protocol_error("tools/list returned an invalid or repeated cursor")
             seen_cursors.add(cursor)
 
     def call_tool(self, name, arguments):
-        return self._request("tools/call", {"name": name, "arguments": arguments or {}})
+        result = self._request(
+            "tools/call", {"name": name, "arguments": arguments or {}}
+        )
+        self._require_object(result, "tools/call result")
+        return result
 
     # -- transport ---------------------------------------------------------
 
     def _reader_loop(self):
-        stdout = self._proc.stdout
+        stdout = self._proc.stdout if self._proc is not None else None
+        if stdout is None:
+            self._fail_pending(
+                f"upstream '{self.name}' has no stdout pipe. Next: fix the upstream "
+                "process configuration, then restart the gateway"
+            )
+            return
         try:
             for line in stdout:
                 line = line.strip()
@@ -157,28 +181,55 @@ class StdioUpstream:
                     continue
                 try:
                     message = json.loads(line)
-                except ValueError:
+                except (ValueError, UnicodeError):
+                    self._fail_pending(
+                        str(self._protocol_error("stdout contained invalid JSON"))
+                    )
+                    continue
+                if not isinstance(message, dict):
+                    self._fail_pending(
+                        str(self._protocol_error("a JSON-RPC response is not an object"))
+                    )
+                    continue
+                if message.get("jsonrpc") != "2.0":
+                    self._fail_pending(
+                        str(self._protocol_error("a response does not declare jsonrpc 2.0"))
+                    )
                     continue
                 msg_id = message.get("id")
                 if msg_id is None:
                     # Server-initiated notification; nothing in flight expects it.
                     continue
+                if isinstance(msg_id, bool) or not isinstance(msg_id, (int, float, str)):
+                    self._fail_pending(
+                        str(self._protocol_error("a response has an invalid request id"))
+                    )
+                    continue
                 with self._pending_lock:
                     pending = self._pending.pop(msg_id, None)
                 if pending is not None:
                     pending.set(message)
+        except Exception:
+            # A pipe decode/read failure must wake callers without printing an
+            # unhandled reader-thread traceback that gives them no recovery.
+            self._fail_pending(
+                f"upstream '{self.name}' stdout could not be read. Next: inspect the "
+                "upstream process and MCP stdio framing, then restart the gateway"
+            )
         finally:
             # The process exited or its pipe closed. Release every waiter so no
             # caller blocks forever on a response that can never arrive.
-            with self._pending_lock:
-                stragglers = list(self._pending.values())
-                self._pending.clear()
-            for pending in stragglers:
-                pending.set({"error": {"code": UPSTREAM_ERROR, "message": "upstream closed"}})
+            self._fail_pending(
+                f"upstream '{self.name}' closed its stdout. Next: inspect why the upstream "
+                "stopped, restart it and the gateway, then retry"
+            )
 
     def _request(self, method, params):
         if self._proc is None:
-            raise UpstreamError(f"upstream '{self.name}' is not started")
+            raise UpstreamError(
+                f"upstream '{self.name}' is not started. Next: start the gateway and confirm "
+                "the upstream initialises successfully before retrying"
+            )
         pending = _Pending()
         with self._write_lock:
             self._next_id += 1
@@ -189,35 +240,86 @@ class StdioUpstream:
                 {"jsonrpc": "2.0", "id": msg_id, "method": method, "params": params}
             )
             try:
+                if self._proc.stdin is None:
+                    raise BrokenPipeError("stdin pipe is unavailable")
                 self._proc.stdin.write(payload + "\n")
                 self._proc.stdin.flush()
-            except (BrokenPipeError, ValueError) as exc:
+            except (BrokenPipeError, OSError, ValueError) as exc:
                 with self._pending_lock:
                     self._pending.pop(msg_id, None)
-                raise UpstreamError(f"upstream '{self.name}' write failed: {exc}")
+                raise UpstreamError(
+                    f"upstream '{self.name}' write failed: {exc}. Next: inspect why the "
+                    "upstream stopped accepting stdio, restart it and the gateway, then retry"
+                ) from None
 
         message = pending.wait(self.timeout)
         if message is None:
             with self._pending_lock:
                 self._pending.pop(msg_id, None)
             raise UpstreamError(
-                f"upstream '{self.name}' timed out after {self.timeout}s on {method}"
+                f"upstream '{self.name}' timed out after {self.timeout}s on {method}. Next: "
+                "check the upstream's health and logs, then retry or raise "
+                "server.request_timeout_seconds only if that latency is expected"
             )
 
+        if not isinstance(message, dict):
+            raise self._protocol_error(f"{method} returned a non-object response")
+        if message.get("jsonrpc") != "2.0":
+            raise self._protocol_error(f"{method} returned a response without jsonrpc 2.0")
         err = message.get("error")
-        if err:
-            raise UpstreamError(err.get("message", "upstream error"), code=err.get("code"))
-        return message.get("result", {})
+        if err is not None:
+            if not isinstance(err, dict):
+                raise self._protocol_error(f"{method} returned a non-object error")
+            detail = err.get("message")
+            if not isinstance(detail, str) or not detail:
+                detail = "upstream returned an error without a message"
+            raise UpstreamError(
+                f"upstream '{self.name}' rejected {method}: {detail}. Next: inspect the "
+                "upstream's logs and configuration, correct the reported failure, then retry",
+                code=err.get("code"),
+            )
+        if "result" not in message:
+            raise self._protocol_error(f"{method} returned neither result nor error")
+        return message["result"]
 
     def _notify(self, method, params=None):
         if self._proc is None:
-            return
+            raise UpstreamError(
+                f"upstream '{self.name}' is not started. Next: start the gateway and confirm "
+                "the upstream initialises successfully before sending notifications"
+            )
         with self._write_lock:
             payload = {"jsonrpc": "2.0", "method": method}
             if params is not None:
                 payload["params"] = params
             try:
+                if self._proc.stdin is None:
+                    raise BrokenPipeError("stdin pipe is unavailable")
                 self._proc.stdin.write(json.dumps(payload) + "\n")
                 self._proc.stdin.flush()
-            except (BrokenPipeError, ValueError):
-                pass
+            except (BrokenPipeError, OSError, ValueError) as exc:
+                raise UpstreamError(
+                    f"upstream '{self.name}' notification write failed: {exc}. Next: inspect "
+                    "why the upstream stopped accepting stdio, restart it and the gateway, "
+                    "then retry"
+                ) from None
+
+    def _fail_pending(self, message):
+        """Wake every in-flight request with one actionable transport failure."""
+        with self._pending_lock:
+            stragglers = list(self._pending.values())
+            self._pending.clear()
+        failure = {"jsonrpc": "2.0", "error": {"code": UPSTREAM_ERROR, "message": message}}
+        for pending in stragglers:
+            pending.set(failure)
+
+    def _protocol_error(self, detail):
+        return UpstreamError(
+            f"upstream '{self.name}' returned an invalid MCP response: {detail}. Next: "
+            "inspect the upstream's MCP version and stdio framing, fix or upgrade it, then "
+            "restart the gateway"
+        )
+
+    def _require_object(self, value, label):
+        if not isinstance(value, dict):
+            raise self._protocol_error(f"{label} is not an object")

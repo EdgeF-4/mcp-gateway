@@ -1,6 +1,8 @@
+import json
+import socket
 import unittest
 
-from tests.helpers import GatewayHarness, base_config, call_tool_payload
+from tests.helpers import GatewayHarness, base_config, call_tool_payload, http_request
 
 from mcp_gateway.redaction import PLACEHOLDER
 from mcp_gateway.version import PROTOCOL_VERSION
@@ -125,6 +127,20 @@ class PassthroughTest(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertEqual(body["error"]["code"], -32602)
 
+    def test_non_object_tool_arguments_are_invalid(self):
+        with GatewayHarness(base_config()) as harness:
+            status, body = harness.post_mcp(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": {"name": "demo__echo", "arguments": []},
+                }
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(body["error"]["code"], -32602)
+            self.assertIn("Next:", body["error"]["message"])
+
     def test_untrusted_browser_origin_is_rejected(self):
         with GatewayHarness(base_config()) as harness:
             status, body = harness.post_mcp(
@@ -198,6 +214,50 @@ class PassthroughTest(unittest.TestCase):
             # A call routes to the right server by namespace prefix.
             _, echo = harness.post_mcp(call_tool_payload("tools__echo", {"text": "ok"}))
             self.assertEqual(echo["result"]["content"][0]["text"], "ok")
+
+    def test_unsupported_http_method_is_actionable_json(self):
+        with GatewayHarness(base_config()) as harness:
+            status, body = http_request("PUT", harness.base_url + "/mcp", body={})
+
+        self.assertEqual(status, 501)
+        self.assertIn("Next:", body["error"])
+        self.assertIn("POST", body["error"])
+
+    def test_malformed_absolute_request_target_is_actionable_json(self):
+        with GatewayHarness(base_config()) as harness:
+            with socket.create_connection(harness.httpd.server_address, timeout=5) as client:
+                client.sendall(
+                    b"GET http://[ HTTP/1.1\r\n"
+                    b"Host: localhost\r\n"
+                    b"Connection: close\r\n\r\n"
+                )
+                chunks = []
+                while True:
+                    chunk = client.recv(4096)
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+
+        headers, raw_body = b"".join(chunks).split(b"\r\n\r\n", 1)
+        body = json.loads(raw_body.decode("utf-8"))
+        self.assertIn(b" 400 ", headers.split(b"\r\n", 1)[0])
+        self.assertIn("request target is malformed", body["error"])
+        self.assertIn("Next:", body["error"])
+
+    def test_unexpected_component_failure_stays_inside_jsonrpc_boundary(self):
+        with GatewayHarness(base_config()) as harness:
+            def fail(message, identity):
+                raise RuntimeError("internal detail must not leak")
+
+            harness.gateway.handle = fail
+            status, body = harness.post_mcp(
+                {"jsonrpc": "2.0", "id": 91, "method": "ping"}
+            )
+
+        self.assertEqual(status, 200)
+        self.assertEqual(body["error"]["code"], -32603)
+        self.assertIn("Next:", body["error"]["message"])
+        self.assertNotIn("internal detail", body["error"]["message"])
 
 
 if __name__ == "__main__":
