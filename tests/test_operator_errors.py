@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
-
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -65,3 +65,37 @@ class OperatorErrorTest(unittest.TestCase):
         self.assertIn("token file not found", result.stdout)
         self.assertIn("Next:", result.stdout)
         self.assertIn("mode 600", result.stdout)
+
+    def test_control_plane_initialisation_failure_is_actionable(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            config_path = Path(directory) / "config.json"
+            config_path.write_text(
+                json.dumps(
+                    {
+                        "server": {
+                            "host": "127.0.0.1",
+                            "port": 0,
+                            "request_timeout_seconds": 1,
+                            "max_body_bytes": 1024,
+                            "allowed_origins": [],
+                        },
+                        "routing": {"namespace_separator": "__"},
+                        "upstreams": [],
+                        "audit": {
+                            "enabled": True,
+                            "database_path": "/proc/mcp-gateway-audit/audit.db",
+                            "redact": True,
+                            "admin_roles": [],
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            result = run(sys.executable, "-m", "mcp_gateway", "--config", str(config_path))
+
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn("Traceback", result.stdout)
+        self.assertIn("could not initialise the configured control plane", result.stdout)
+        self.assertIn("Next:", result.stdout)
+        self.assertIn("audit database directory", result.stdout)

@@ -72,7 +72,16 @@ def main(argv=None):
         print(f"configuration is valid: {len(config.enabled_upstreams)} upstream(s) enabled")
         return 0
 
-    gateway = build_gateway(config)
+    try:
+        gateway = build_gateway(config)
+    except (ConfigError, OSError) as exc:
+        print(
+            f"startup error: could not initialise the configured control plane: {exc}. "
+            "Next: verify the audit database directory and authentication inputs are "
+            "readable and writable as required, then rerun --check-config and start again.",
+            file=sys.stderr,
+        )
+        return 1
     httpd = None
     try:
         try:
