@@ -17,8 +17,21 @@ import secrets
 import sys
 
 
+class ActionableArgumentParser(argparse.ArgumentParser):
+    """Keep command-line syntax failures actionable."""
+
+    def error(self, message):
+        self.print_usage(sys.stderr)
+        self.exit(
+            2,
+            f"{self.prog}: error: {message}. Next: run "
+            "'python3 scripts/hash_key.py --help', correct the arguments, "
+            "then retry.\n",
+        )
+
+
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Hash an API key for config.json.")
+    parser = ActionableArgumentParser(description="Hash an API key for config.json.")
     parser.add_argument("key", nargs="?", help="the raw API key to hash")
     parser.add_argument(
         "--generate",
@@ -36,7 +49,11 @@ def main(argv=None):
 
     if not args.key:
         parser.print_usage(sys.stderr)
-        print("error: provide a key or use --generate", file=sys.stderr)
+        print(
+            "error: no key was provided. Next: rerun with a raw key argument, "
+            "or run 'python3 scripts/hash_key.py --generate' to create one.",
+            file=sys.stderr,
+        )
         return 2
 
     print(hashlib.sha256(args.key.encode("utf-8")).hexdigest())

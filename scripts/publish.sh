@@ -22,38 +22,66 @@ BRANCH="main"
 DESCRIPTION="A self-hostable control plane that adds auth, policy, rate limiting, and audit logging in front of Model Context Protocol servers."
 TOKEN_FILE="${HOME}/.config/gh_push_token"
 
-die() { echo "publish: $*" >&2; exit 1; }
+die() {
+  echo "publish: $1" >&2
+  echo "Next: $2" >&2
+  exit 1
+}
 
-command -v curl >/dev/null 2>&1 || die "curl is required"
-command -v git  >/dev/null 2>&1 || die "git is required"
-[ -f "${TOKEN_FILE}" ] || die "token file not found at ${TOKEN_FILE}"
+command -v curl >/dev/null 2>&1 || die \
+  "curl is required" \
+  "install curl with the package manager for this operating system, then rerun scripts/publish.sh"
+command -v git >/dev/null 2>&1 || die \
+  "git is required" \
+  "install Git with the package manager for this operating system, then rerun scripts/publish.sh"
+[ -f "${TOKEN_FILE}" ] || die \
+  "token file not found at ${TOKEN_FILE}" \
+  "create the owner-managed token file with mode 600, then rerun scripts/publish.sh"
 
 # Run from the repository root regardless of where the script is called from.
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${repo_root}"
-[ -d .git ] || die "not a git repository: ${repo_root}"
-git rev-parse --verify "${BRANCH}" >/dev/null 2>&1 || die "branch '${BRANCH}' does not exist"
+[ -d .git ] || die \
+  "not a git repository: ${repo_root}" \
+  "restore the .git directory or run this helper from a complete clone, then rerun scripts/publish.sh"
+git rev-parse --verify "${BRANCH}" >/dev/null 2>&1 || die \
+  "branch '${BRANCH}' does not exist" \
+  "create or restore branch '${BRANCH}', verify it with 'git branch --list ${BRANCH}', then rerun scripts/publish.sh"
 
 # Read the token into a local variable. It is never printed.
 TOKEN="$(cat "${TOKEN_FILE}")"
-[ -n "${TOKEN}" ] || die "token file is empty"
+[ -n "${TOKEN}" ] || die \
+  "token file is empty" \
+  "write the owner-managed token to ${TOKEN_FILE}, keep mode 600, then rerun scripts/publish.sh"
 
 api() {
   # Helper that calls the GitHub API and prints only the HTTP status code.
   local method="$1" url="$2" data="${3:-}"
+  local status
   if [ -n "${data}" ]; then
-    curl -s -o /dev/null -w '%{http_code}' -X "${method}" \
+    if ! status="$(curl --silent --show-error \
+      -o /dev/null -w '%{http_code}' -X "${method}" \
       -H "Authorization: Bearer ${TOKEN}" \
       -H "Accept: application/vnd.github+json" \
       -H "X-GitHub-Api-Version: 2022-11-28" \
-      "${url}" -d "${data}"
+      "${url}" -d "${data}")"; then
+      die \
+        "repository API request failed for ${method} ${url}" \
+        "check connectivity, token scope, and the API status, then rerun scripts/publish.sh"
+    fi
   else
-    curl -s -o /dev/null -w '%{http_code}' -X "${method}" \
+    if ! status="$(curl --silent --show-error \
+      -o /dev/null -w '%{http_code}' -X "${method}" \
       -H "Authorization: Bearer ${TOKEN}" \
       -H "Accept: application/vnd.github+json" \
       -H "X-GitHub-Api-Version: 2022-11-28" \
-      "${url}"
+      "${url}")"; then
+      die \
+        "repository API request failed for ${method} ${url}" \
+        "check connectivity, token scope, and the API status, then rerun scripts/publish.sh"
+    fi
   fi
+  printf '%s' "${status}"
 }
 
 echo "publish: checking whether ${OWNER}/${REPO} exists..."
@@ -66,19 +94,27 @@ if [ "${status}" = "404" ]; then
   create_status="$(api POST "https://api.github.com/user/repos" "${payload}")"
   case "${create_status}" in
     201) echo "publish: repository created." ;;
-    *) die "repository creation failed with HTTP ${create_status}" ;;
+    *) die \
+      "repository creation failed with HTTP ${create_status}" \
+      "check whether the token can create repositories and whether the name is available, then rerun scripts/publish.sh" ;;
   esac
 elif [ "${status}" = "200" ]; then
   echo "publish: repository already exists, skipping creation."
 else
-  die "unexpected HTTP ${status} while checking the repository"
+  die \
+    "unexpected HTTP ${status} while checking the repository" \
+    "check the API status and token scope, confirm ${OWNER}/${REPO}, then rerun scripts/publish.sh"
 fi
 
 echo "publish: pushing ${BRANCH}..."
 # The token is supplied through a one-shot per-command HTTP header. The remote
 # URL carries no credentials and nothing is persisted to the git config.
-git -c "http.extraHeader=Authorization: Bearer ${TOKEN}" \
-  push "https://github.com/${OWNER}/${REPO}.git" "${BRANCH}:${BRANCH}"
+if ! git -c "http.extraHeader=Authorization: Bearer ${TOKEN}" \
+  push "https://github.com/${OWNER}/${REPO}.git" "${BRANCH}:${BRANCH}"; then
+  die \
+    "git push failed for ${OWNER}/${REPO} branch ${BRANCH}" \
+    "correct the raw Git authentication, connectivity, or branch-policy error above, then rerun scripts/publish.sh"
+fi
 
 unset TOKEN
 echo "publish: done. https://github.com/${OWNER}/${REPO}"

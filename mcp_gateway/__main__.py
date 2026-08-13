@@ -12,8 +12,20 @@ from .server import GatewayHTTPServer
 from .version import __version__
 
 
+class ActionableArgumentParser(argparse.ArgumentParser):
+    """Keep command-line syntax failures actionable."""
+
+    def error(self, message):
+        self.print_usage(sys.stderr)
+        self.exit(
+            2,
+            f"{self.prog}: error: {message}. Next: run "
+            f"'{self.prog} --help', correct the arguments, then retry.\n",
+        )
+
+
 def main(argv=None):
-    parser = argparse.ArgumentParser(
+    parser = ActionableArgumentParser(
         prog="mcp-gateway",
         description=(
             "A legacy MCP stdio policy proxy with a custom synchronous HTTP caller edge."
@@ -82,12 +94,6 @@ def main(argv=None):
                 file=sys.stderr,
             )
             return 1
-        print(
-            f"mcp-gateway {__version__} listening on "
-            f"http://{config.server.host}:{config.server.port}/mcp",
-            file=sys.stderr,
-        )
-
         shutdown_started = threading.Event()
 
         def _shutdown(signum, frame):
@@ -103,6 +109,12 @@ def main(argv=None):
 
         signal.signal(signal.SIGINT, _shutdown)
         signal.signal(signal.SIGTERM, _shutdown)
+
+        print(
+            f"mcp-gateway {__version__} listening on "
+            f"http://{config.server.host}:{config.server.port}/mcp",
+            file=sys.stderr,
+        )
 
         httpd.serve_forever()
     finally:
